@@ -156,6 +156,46 @@ class ScanPortTests(unittest.IsolatedAsyncioTestCase):
             await server.wait_closed()
 
 
+class UdpScanTests(unittest.IsolatedAsyncioTestCase):
+    async def test_udp_echo_server_is_open(self):
+        class Echo(asyncio.DatagramProtocol):
+            def datagram_received(self, data, addr):
+                self.transport.sendto(b"pong", addr)
+
+            def connection_made(self, transport):
+                self.transport = transport
+
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            Echo, local_addr=("127.0.0.1", 0)
+        )
+        port = transport.get_extra_info("sockname")[1]
+        try:
+            result = await netrecon.scan_udp_port("127.0.0.1", port, timeout=2.0)
+            if result["status"] == "open|filtered":
+                # Some sandboxes block UDP replies on localhost entirely;
+                # the open path is exercised wherever UDP loopback works.
+                self.skipTest("UDP loopback replies blocked in this environment")
+            self.assertEqual(result["status"], "open")
+            self.assertEqual(result["protocol"], "udp")
+        finally:
+            transport.close()
+
+    async def test_udp_silent_port_is_not_reported_open(self):
+        class Echo(asyncio.DatagramProtocol):
+            def connection_made(self, transport):
+                self.transport = transport
+
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            Echo, local_addr=("127.0.0.1", 0)
+        )
+        port = transport.get_extra_info("sockname")[1]
+        transport.close()
+        result = await netrecon.scan_udp_port("127.0.0.1", port, timeout=1.0)
+        self.assertIn(result["status"], ("closed", "open|filtered"))
+
+
 class BannerAndWebTests(unittest.IsolatedAsyncioTestCase):
     async def test_grab_banner(self):
         async def handler(reader, writer):

@@ -160,6 +160,77 @@ async def scan_ports(target: str, ports: list[int], concurrency: int = 100) -> l
     return [r for r in results if r["status"] == "open"]
 
 
+# Minimal protocol payloads that usually provoke a UDP response.
+_UDP_PAYLOADS = {
+    # DNS query for example.com, type A
+    53: bytes.fromhex(
+        "123401000001000000000000076578616d706c6503636f6d0000010001"
+    ),
+    # NTP client request
+    123: b"\x1b" + 47 * b"\0",
+    # SNMPv1 get-request, community "public", sysDescr
+    161: bytes.fromhex(
+        "302602010104067075626c6963a0190201010201000201003011"
+        "300c06082b0601020101000500"
+    ),
+}
+
+
+class _UdpProbe(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.response = asyncio.get_running_loop().create_future()
+
+    def datagram_received(self, data, addr):
+        if not self.response.done():
+            self.response.set_result(data)
+
+    def error_received(self, exc):
+        if not self.response.done():
+            self.response.set_exception(exc)
+
+
+async def scan_udp_port(target: str, port: int, timeout: float = 2.0) -> dict:
+    """Probe a single UDP port.
+
+    UDP has no handshake, so silence is reported honestly as
+    "open|filtered" rather than "closed". A response means "open";
+    an ICMP port-unreachable (ConnectionRefusedError) means "closed".
+    """
+    loop = asyncio.get_running_loop()
+    transport = None
+    try:
+        transport, protocol = await loop.create_datagram_endpoint(
+            _UdpProbe, remote_addr=(target, port)
+        )
+        transport.sendto(_UDP_PAYLOADS.get(port, b"\x00"))
+        data = await asyncio.wait_for(protocol.response, timeout=timeout)
+        return {"port": port, "status": "open", "protocol": "udp",
+                "response_bytes": len(data)}
+    except asyncio.TimeoutError:
+        return {"port": port, "status": "open|filtered", "protocol": "udp"}
+    except ConnectionRefusedError:
+        return {"port": port, "status": "closed", "protocol": "udp"}
+    except OSError as e:
+        return {"port": port, "status": "error", "protocol": "udp",
+                "error": str(e)}
+    finally:
+        if transport is not None:
+            transport.close()
+
+
+async def scan_udp_ports(target: str, ports: list[int],
+                         concurrency: int = 100) -> list[dict]:
+    """Probe multiple UDP ports concurrently, keeping non-closed results."""
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def limited_scan(port):
+        async with semaphore:
+            return await scan_udp_port(target, port)
+
+    results = await asyncio.gather(*(limited_scan(p) for p in ports))
+    return [r for r in results if r["status"] != "closed"]
+
+
 _PORT_SERVICES = {
     21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
     80: "HTTP", 110: "POP3", 143: "IMAP", 443: "HTTPS", 445: "SMB",
@@ -539,6 +610,8 @@ async def main():
                         help='Log to netrecon.log only, nothing on the console')
     parser.add_argument('--max-hosts', type=int, default=4096,
                         help='Refuse network scans larger than this many addresses')
+    parser.add_argument('--udp', action='store_true',
+                        help='Probe UDP instead of TCP (port scan only)')
 
     args = parser.parse_args()
     configure_logging(quiet=args.quiet)
@@ -573,7 +646,12 @@ async def main():
             ports = COMMON_PORTS['top100']
 
         logger.info(f"Scanning ports {ports[:10]}... on {args.target}")
-        open_ports = await scan_ports(args.target, ports, args.concurrency)
+        if args.udp:
+            open_ports = await scan_udp_ports(
+                args.target, ports, args.concurrency
+            )
+        else:
+            open_ports = await scan_ports(args.target, ports, args.concurrency)
 
         for port_info in open_ports:
             banner = ""
@@ -583,6 +661,8 @@ async def main():
                 args.target, port_info["port"], banner
             )
             result = {"port": port_info["port"], "status": port_info["status"], "service": service}
+            if args.udp:
+                result["protocol"] = "udp"
             if banner:
                 result["banner"] = banner[:200]
 
