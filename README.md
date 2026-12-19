@@ -6,11 +6,15 @@ Async port scanning, service detection, network discovery, banner grabbing, SSL 
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://github.com/razvanwir/NeTRecon/actions/workflows/tests.yml/badge.svg)
+
+> ⚠️ **Authorized use only.** Only scan systems you own or have explicit
+> permission to test. Unauthorized scanning may be illegal where you live.
 
 ## Features
 
 - ⚡ **Async Port Scanning** — Scan hundreds of ports concurrently
-- 🔍 **Service Detection** — Auto-detects SSH, HTTP, SMB, FTP, MySQL, RDP, and more
+- 🔍 **Service Detection** — Names SSH, HTTP, SMB, FTP, MySQL, RDP, and more by port
 - 🌐 **Network Discovery** — Find live hosts in a CIDR range
 - 📂 **SMB Enumeration** — List shares via `smbclient`
 - 📡 **NBT Scan** — NetBIOS-TS info via `nmblookup`
@@ -44,6 +48,12 @@ pip install -r requirements.txt
 python netrecon.py -t <TARGET> -p 22,80,443,3389
 ```
 
+### Auto Mode
+
+```bash
+python netrecon.py -t <TARGET> --scan-type auto
+```
+
 ### Network Discovery
 
 ```bash
@@ -62,18 +72,28 @@ python netrecon.py -t <TARGET> --scan-type smb
 python netrecon.py -t <TARGET> --scan-type nbt
 ```
 
+### DNS Enumeration
+
+```bash
+python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
+```
+
 ## Options
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-t, --target` | Target IP, domain, or CIDR | (required) |
+| `-t, --target` | Target IP, domain, or network (CIDR) | (required) |
 | `-p, --ports` | Ports (22,80,443 or top20/top100/top1000) | `top100` |
 | `--scan-type` | `port`, `network`, `nbt`, `smb`, `dns`, `auto` | `port` |
-| `-c, --concurrency` | Max concurrent connections | `100` |
+| `-c, --concurrency` | Max concurrent connections (1-1000) | `100` |
 | `-o, --output` | Output JSON file | `scan_results.json` |
 | `--banner` | Grab banners from open ports | false |
 | `--ssl-info` | Get SSL certificate info | false |
-| `--wordlist` | Wordlist for DNS enum | built-in list |
+| `--wordlist` | Wordlist for DNS subdomain brute-force | built-in list |
+| `--quiet` | Log to `netrecon.log` only, nothing on the console | false |
+
+Progress is logged to the console and to `netrecon.log`. Use `--quiet` for
+file-only logging.
 
 ## Output
 
@@ -102,6 +122,20 @@ Install all with:
 ```bash
 pip install -r requirements.txt
 ```
+
+## Development
+
+Run the test suite (localhost only, no external network needed):
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Tests also run in GitHub Actions on every pull request and on pushes to
+`main`, on Python 3.12 and 3.13.
+
+Contributions are welcome. Please open an issue or a pull request, and add
+tests for new behavior.
 
 ## License
 
