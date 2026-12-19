@@ -205,6 +205,42 @@ class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FileNotFoundError):
             await netrecon.dns_enum("example.com", "/nonexistent/wordlist.txt")
 
+    async def test_resolves_concurrently_and_keeps_order(self):
+        import socket as socket_module
+        from unittest import mock
+
+        def fake_resolve(host):
+            if host in ("www.example.com", "api.example.com"):
+                return "192.0.2.1"
+            raise socket_module.gaierror("no such host")
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False
+        ) as wordlist:
+            wordlist.write("www\nnope\napi\n")
+            wordlist_path = wordlist.name
+
+        with mock.patch.object(
+            netrecon.socket, "gethostbyname", side_effect=fake_resolve
+        ):
+            found = await netrecon.dns_enum(
+                "example.com", wordlist_path, concurrency=10
+            )
+        self.assertEqual(
+            [f["subdomain"] for f in found],
+            ["www.example.com", "api.example.com"],
+        )
+
+
+class NetworkDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refuses_oversized_network(self):
+        with self.assertRaises(ValueError):
+            await netrecon.network_discovery("10.0.0.0/8")
+
+    async def test_refuses_network_over_custom_limit(self):
+        with self.assertRaises(ValueError):
+            await netrecon.network_discovery("192.168.1.0/24", max_hosts=16)
+
 
 if __name__ == "__main__":
     unittest.main()
