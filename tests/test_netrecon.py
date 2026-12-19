@@ -69,11 +69,48 @@ class ValidateTargetTests(unittest.TestCase):
             netrecon.validate_target("999.168.1.0/24", "network")
 
 
+class PresetTests(unittest.TestCase):
+    def test_preset_sizes_and_uniqueness(self):
+        for name, size in (("top20", 20), ("top100", 100), ("top1000", 1000)):
+            ports = netrecon.COMMON_PORTS[name]
+            self.assertEqual(len(ports), size, name)
+            self.assertEqual(len(set(ports)), size, name)
+            self.assertTrue(all(1 <= p <= 65535 for p in ports), name)
+
+    def test_presets_are_nested(self):
+        self.assertTrue(
+            set(netrecon.COMMON_PORTS["top20"])
+            <= set(netrecon.COMMON_PORTS["top100"])
+        )
+        self.assertTrue(
+            set(netrecon.COMMON_PORTS["top100"])
+            <= set(netrecon.COMMON_PORTS["top1000"])
+        )
+
+
 class DetectServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_known_and_unknown_ports(self):
         self.assertEqual(await netrecon.detect_service("127.0.0.1", 22), "SSH")
         self.assertEqual(await netrecon.detect_service("127.0.0.1", 443), "HTTPS")
         self.assertEqual(await netrecon.detect_service("127.0.0.1", 59999), "Unknown")
+
+    def test_banner_fingerprint_beats_port_number(self):
+        cases = [
+            ("SSH-2.0-OpenSSH_9.6", 2222, "SSH"),
+            ("HTTP/1.1 200 OK\r\nServer: nginx", 8081, "HTTP"),
+            ("220 mail.example.com ESMTP Postfix", 2525, "SMTP"),
+            ("220 (vsFTPd 3.0.5)", 2121, "FTP"),
+            ("+OK POP3 ready", 8110, "POP3"),
+            ("* OK IMAP ready", 8143, "IMAP"),
+            ("-ERR unknown command", 6380, "Redis"),
+            ('{"cluster_name":"prod"}', 9201, "Elasticsearch"),
+            ("", 22, "SSH"),
+            ("something unrecognized", 59999, "Unknown"),
+        ]
+        for banner, port, expected in cases:
+            self.assertEqual(
+                netrecon.identify_service(banner, port), expected, banner
+            )
 
 
 async def _start_server(handler):
@@ -230,6 +267,26 @@ class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
             [f["subdomain"] for f in found],
             ["www.example.com", "api.example.com"],
         )
+
+
+    async def test_wildcard_dns_results_are_filtered(self):
+        from unittest import mock
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False
+        ) as wordlist:
+            wordlist.write("www\napi\n")
+            wordlist_path = wordlist.name
+
+        # Everything resolves to the same address, including the random
+        # wildcard probe: classic wildcard DNS.
+        with mock.patch.object(
+            netrecon.socket, "gethostbyname", return_value="192.0.2.99"
+        ):
+            found = await netrecon.dns_enum(
+                "example.com", wordlist_path, concurrency=10
+            )
+        self.assertEqual(found, [])
 
 
 class NetworkDiscoveryTests(unittest.IsolatedAsyncioTestCase):

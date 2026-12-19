@@ -42,11 +42,34 @@ def configure_logging(quiet: bool = False) -> None:
     )
 
 
-# Common ports for pentesting
+# Port presets by observed open frequency (nmap-services ranking for
+# top20/top100). top1000 extends top100 with common modern service ports
+# and then the well-known range, trimmed to exactly 1000 unique ports.
+_TOP100 = [
+    80, 23, 443, 21, 22, 25, 3389, 110, 445, 139, 143, 53, 135, 3306,
+    8080, 1723, 111, 995, 993, 5900, 1025, 587, 8888, 199, 1720, 465,
+    548, 113, 81, 6001, 10000, 514, 5060, 179, 1026, 2000, 8443, 8000,
+    32768, 554, 26, 1433, 49152, 2001, 515, 8008, 49154, 1027, 5666,
+    646, 5000, 5631, 631, 49153, 8081, 2049, 88, 79, 5800, 106, 2121,
+    1110, 49155, 6000, 513, 990, 5357, 427, 49156, 543, 544, 5101,
+    144, 7, 389, 8009, 3128, 444, 9999, 5009, 7070, 5190, 3000, 5432,
+    3986, 1900, 13, 1029, 9, 6646, 5051, 49157, 1028, 873, 1755, 2717,
+    4899, 9100, 119, 37,
+]
+_TOP1000_EXTRA = [
+    1521, 2082, 2083, 2086, 2087, 2095, 2096, 2375, 2376, 2379, 2380,
+    3001, 4443, 5001, 5601, 5672, 5901, 5984, 5985, 5986, 6379, 6443,
+    7001, 8001, 8002, 8082, 8083, 8086, 8088, 8090, 8161, 8200, 8500,
+    8880, 8983, 9000, 9001, 9042, 9090, 9092, 9200, 9300, 9418, 9443,
+    10001, 11211, 15672, 16379, 18080, 27017, 27018, 28017, 50000,
+    50070, 61616,
+]
 COMMON_PORTS = {
-    'top20': [21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 993, 995, 1723, 3306, 3389, 5900, 8080],
-    'top100': [20, 21, 22, 23, 25, 53, 67, 68, 69, 80, 81, 110, 111, 119, 123, 135, 139, 143, 161, 162, 389, 443, 445, 465, 514, 515, 587, 993, 995, 1433, 1521, 1723, 2049, 2082, 2083, 2086, 2087, 2095, 2096, 3306, 3389, 5432, 5900, 5901, 5984, 5985, 6000, 6001, 6379, 6443, 8000, 8001, 8008, 8009, 8080, 8081, 8443, 8888, 9090, 9200, 9300, 27017],
-    'top1000': list(range(1, 1001)),
+    'top20': _TOP100[:20],
+    'top100': _TOP100,
+    'top1000': list(dict.fromkeys(
+        _TOP100 + _TOP1000_EXTRA + list(range(1, 1025))
+    ))[:1000],
 }
 
 HTTP_PORTS = {80, 8000, 8001, 8008, 8009, 8080, 8081, 2082, 2086, 2095}
@@ -137,16 +160,51 @@ async def scan_ports(target: str, ports: list[int], concurrency: int = 100) -> l
     return [r for r in results if r["status"] == "open"]
 
 
-async def detect_service(target: str, port: int) -> str:
-    """Name the service usually associated with a port number."""
-    service_map = {
-        21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
-        80: "HTTP", 110: "POP3", 143: "IMAP", 443: "HTTPS", 445: "SMB",
-        993: "IMAPS", 995: "POP3S", 3306: "MySQL", 3389: "RDP",
-        5432: "PostgreSQL", 6379: "Redis", 8000: "HTTP", 8080: "HTTP-Proxy",
-        8443: "HTTPS-Alt", 9200: "Elasticsearch", 27017: "MongoDB",
-    }
-    return service_map.get(port, "Unknown")
+_PORT_SERVICES = {
+    21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
+    80: "HTTP", 110: "POP3", 143: "IMAP", 443: "HTTPS", 445: "SMB",
+    993: "IMAPS", 995: "POP3S", 3306: "MySQL", 3389: "RDP",
+    5432: "PostgreSQL", 6379: "Redis", 8000: "HTTP", 8080: "HTTP-Proxy",
+    8443: "HTTPS-Alt", 9200: "Elasticsearch", 27017: "MongoDB",
+}
+
+
+def identify_service(banner: str, port: int) -> str:
+    """Identify a service from its banner, falling back to the port map."""
+    text = (banner or "").strip()
+    lower = text.lower()
+    if text.startswith("SSH-"):
+        return "SSH"
+    if lower.startswith("http/") or "server:" in lower:
+        return "HTTPS" if port in HTTPS_PORTS else "HTTP"
+    if text.startswith("+OK"):
+        return "POP3"
+    if text.startswith("* OK") or "imap" in lower:
+        return "IMAP"
+    if text.startswith("220"):
+        if "ftp" in lower:
+            return "FTP"
+        if "smtp" in lower or "mail" in lower or "esmtp" in lower:
+            return "SMTP"
+        return _PORT_SERVICES.get(port, "Unknown")
+    if "mysql" in lower or "mariadb" in lower or "native_password" in lower:
+        return "MySQL"
+    if "postgresql" in lower:
+        return "PostgreSQL"
+    if lower.startswith("-err") or lower.startswith("+pong") or "redis" in lower:
+        return "Redis"
+    if "mongodb" in lower:
+        return "MongoDB"
+    if "cluster_name" in lower or "elasticsearch" in lower:
+        return "Elasticsearch"
+    if "telnet" in lower:
+        return "Telnet"
+    return _PORT_SERVICES.get(port, "Unknown")
+
+
+async def detect_service(target: str, port: int, banner: str = "") -> str:
+    """Name the service on a port, preferring banner evidence."""
+    return identify_service(banner, port)
 
 
 async def grab_banner(target: str, port: int, timeout: float = 3.0) -> str:
@@ -264,6 +322,20 @@ async def dns_enum(domain: str, wordlist: str = None,
         with open(wordlist) as f:
             subdomains = [line.strip() for line in f if line.strip()]
 
+    # Wildcard check: if a random, almost certainly nonexistent subdomain
+    # resolves, the domain answers for everything and results matching that
+    # address are false positives.
+    wildcard_ip = None
+    probe = f"wildcard-probe-{os.urandom(6).hex()}.{domain}"
+    try:
+        wildcard_ip = await asyncio.to_thread(socket.gethostbyname, probe)
+        logger.warning(
+            f"Wildcard DNS detected for {domain} (-> {wildcard_ip}); "
+            "filtering matching results"
+        )
+    except socket.gaierror:
+        pass
+
     semaphore = asyncio.Semaphore(concurrency)
 
     async def resolve(sub: str):
@@ -274,6 +346,8 @@ async def dns_enum(domain: str, wordlist: str = None,
                 ip = await asyncio.to_thread(socket.gethostbyname, host)
             except socket.gaierror:
                 return None
+        if wildcard_ip is not None and ip == wildcard_ip:
+            return None
         logger.info(f"  Found: {host} -> {ip}")
         return {"subdomain": host, "ip": ip}
 
@@ -403,13 +477,14 @@ async def auto_scan(target: str, concurrency: int = 100) -> dict:
 
     for port_info in open_ports:
         port = port_info["port"]
-        service = await detect_service(target, port)
+
+        # Grab banner first so the service can be identified from it,
+        # not just from the port number.
+        banner = await grab_banner(target, port)
+        service = await detect_service(target, port, banner)
         logger.info(f"  📡 Port {port}: {service}")
 
         port_result = {"port": port, "service": service}
-
-        # Grab banner
-        banner = await grab_banner(target, port)
         if banner:
             port_result["banner"] = banner[:200]
             logger.info(f"     Banner: {banner[:80]}...")
@@ -501,14 +576,15 @@ async def main():
         open_ports = await scan_ports(args.target, ports, args.concurrency)
 
         for port_info in open_ports:
-            service = await detect_service(args.target, port_info["port"])
-            result = {"port": port_info["port"], "status": port_info["status"], "service": service}
-
-            # Banner grab
+            banner = ""
             if args.banner:
                 banner = await grab_banner(args.target, port_info["port"])
-                if banner:
-                    result["banner"] = banner[:200]
+            service = await detect_service(
+                args.target, port_info["port"], banner
+            )
+            result = {"port": port_info["port"], "status": port_info["status"], "service": service}
+            if banner:
+                result["banner"] = banner[:200]
 
             # SSL info
             if args.ssl_info and port_info["port"] in HTTPS_PORTS:
