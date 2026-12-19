@@ -253,8 +253,9 @@ async def detect_web_tech(url: str) -> dict:
         return {"error": str(e)}
 
 
-async def dns_enum(domain: str, wordlist: str = None) -> list[dict]:
-    """DNS enumeration with subdomain brute-force."""
+async def dns_enum(domain: str, wordlist: str = None,
+                   concurrency: int = 100) -> list[dict]:
+    """DNS enumeration with subdomain brute-force, resolved concurrently."""
     subdomains = ["www", "mail", "ftp", "localhost", "webmail", "smtp", "pop", "ns1", "webdisk", "ns2", "cdn", "cloud", "ajax", "api", "dev", "staging", "shop", "admin", "crm", "blog", "vpn", "dmz"]
 
     if wordlist:
@@ -263,27 +264,42 @@ async def dns_enum(domain: str, wordlist: str = None) -> list[dict]:
         with open(wordlist) as f:
             subdomains = [line.strip() for line in f if line.strip()]
 
-    found = []
-    for sub in subdomains:
-        try:
-            host = f"{sub}.{domain}"
-            ip = socket.gethostbyname(host)
-            found.append({"subdomain": host, "ip": ip})
-            logger.info(f"  Found: {host} -> {ip}")
-        except socket.gaierror:
-            pass
+    semaphore = asyncio.Semaphore(concurrency)
 
-    return found
+    async def resolve(sub: str):
+        host = f"{sub}.{domain}"
+        async with semaphore:
+            try:
+                # gethostbyname blocks, so run it in a thread.
+                ip = await asyncio.to_thread(socket.gethostbyname, host)
+            except socket.gaierror:
+                return None
+        logger.info(f"  Found: {host} -> {ip}")
+        return {"subdomain": host, "ip": ip}
+
+    results = await asyncio.gather(*(resolve(sub) for sub in subdomains))
+    return [r for r in results if r is not None]
 
 
-async def network_discovery(network: str) -> list[dict]:
-    """Discover devices in an IP range using ping sweep."""
-    discovered = []
-    try:
-        net = IPNetwork(network)
-        logger.info(f"Scanning network: {network}")
+async def network_discovery(network: str, concurrency: int = 100,
+                            max_hosts: int = 4096) -> list[dict]:
+    """Discover devices in an IP range using a concurrent ping sweep.
 
-        for ip in net:
+    Raises ValueError if the network has more than ``max_hosts`` addresses,
+    so a typo like 10.0.0.0/8 cannot start a scan of millions of hosts.
+    """
+    net = IPNetwork(network)
+    if net.size > max_hosts:
+        raise ValueError(
+            f"Network {network} has {net.size} addresses, over the "
+            f"{max_hosts} limit. Use a smaller range or raise --max-hosts."
+        )
+    logger.info(f"Scanning network: {network} ({net.size} addresses)")
+
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def ping(ip) -> dict | None:
+        async with semaphore:
             proc = None
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -291,26 +307,29 @@ async def network_discovery(network: str) -> list[dict]:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
-                if proc.returncode == 0:
-                    device = {"ip": str(ip), "status": "up"}
-                    try:
-                        device["hostname"] = socket.gethostbyaddr(str(ip))[0]
-                    except socket.herror:
-                        pass
-                    discovered.append(device)
+                await asyncio.wait_for(proc.communicate(), timeout=2.0)
             except asyncio.TimeoutError:
                 if proc is not None:
                     proc.kill()
                     await proc.wait()
-                continue
+                return None
             except Exception as e:
                 logger.debug(f"Error scanning {ip}: {e}")
+                return None
 
-    except Exception as e:
-        logger.error(f"Error during network discovery: {e}")
+            if proc.returncode != 0:
+                return None
+            device = {"ip": str(ip), "status": "up"}
+            try:
+                device["hostname"] = (
+                    await asyncio.to_thread(socket.gethostbyaddr, str(ip))
+                )[0]
+            except socket.herror:
+                pass
+            return device
 
-    return discovered
+    results = await asyncio.gather(*(ping(ip) for ip in net))
+    return [r for r in results if r is not None]
 
 
 async def nbt_scan(target: str) -> list[dict]:
@@ -443,6 +462,8 @@ async def main():
     parser.add_argument('--wordlist', help='Wordlist for DNS subdomain brute-force')
     parser.add_argument('--quiet', action='store_true',
                         help='Log to netrecon.log only, nothing on the console')
+    parser.add_argument('--max-hosts', type=int, default=4096,
+                        help='Refuse network scans larger than this many addresses')
 
     args = parser.parse_args()
     configure_logging(quiet=args.quiet)
@@ -500,7 +521,15 @@ async def main():
 
     # Network discovery
     elif args.scan_type == 'network':
-        devices = await network_discovery(args.target)
+        if args.max_hosts < 1:
+            parser.error("--max-hosts must be at least 1")
+        try:
+            devices = await network_discovery(
+                args.target, args.concurrency, args.max_hosts
+            )
+        except ValueError as e:
+            logger.error(str(e))
+            sys.exit(1)
         results["findings"] = devices
         for device in devices:
             logger.info(f"  {device['ip']} - {device.get('hostname', 'N/A')}")
@@ -522,7 +551,9 @@ async def main():
     # DNS enum
     elif args.scan_type == 'dns':
         try:
-            dns_results = await dns_enum(args.target, args.wordlist)
+            dns_results = await dns_enum(
+                args.target, args.wordlist, args.concurrency
+            )
         except FileNotFoundError as e:
             logger.error(str(e))
             sys.exit(1)
