@@ -27,18 +27,25 @@ Async port scanning, service detection, network discovery, banner grabbing, SSL 
 
 ## Installation
 
+With [pipx](https://pipx.pypa.io/) (recommended), which installs the
+`netrecon` command in its own isolated environment:
+
 ```bash
-# Clone
+pipx install git+https://github.com/razvanwir/NeTRecon.git
+netrecon -t <TARGET> -p 22,80,443
+```
+
+Or from a local clone:
+
+```bash
 git clone https://github.com/razvanwir/NeTRecon.git
 cd NeTRecon
-
-# Create venv (recommended)
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install deps
-pip install -r requirements.txt
+pip install .
 ```
+
+For development without installing, create a venv and install the
+dependencies with `pip install -r requirements.txt`, then run
+`python netrecon.py ...` as in the examples below.
 
 ## Usage
 
@@ -91,6 +98,8 @@ python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | `--ssl-info` | Get SSL certificate info | false |
 | `--wordlist` | Wordlist for DNS subdomain brute-force | built-in list |
 | `--quiet` | Log to `netrecon.log` only, nothing on the console | false |
+| `--udp` | UDP port scan (DNS/NTP/SNMP payloads; silence reports `open\|filtered`) | false |
+| `--max-hosts` | Max addresses allowed in network discovery | `4096` |
 
 Progress is logged to the console and to `netrecon.log`. Use `--quiet` for
 file-only logging.
