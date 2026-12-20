@@ -719,9 +719,14 @@ async def main():
     save_results(results, args.output)
 
 
-if __name__ == '__main__':
+def run():
+    """Synchronous entry point for the `netrecon` console script."""
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
         logger.info("Scan interrupted by user")
         sys.exit(130)
+
+
+if __name__ == '__main__':
+    run()
