@@ -26,7 +26,7 @@ classifiers = [
 netrecon = "netrecon:run"
 
 [project.urls]
-Homepage = "https://github.com/razvanwir/NeTRecon"
+Homepage = "https://github.com/razvanwir/NetSweep"
 
 [tool.setuptools]
 py-modules = ["netrecon"]
