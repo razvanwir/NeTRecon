@@ -17,7 +17,7 @@ venv/
 
 # Scan output and logs
 scan_results.*
-netrecon.log
+netsweep.log
 *.log
 
 # Tooling / editors
