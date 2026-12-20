@@ -24,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from netaddr import IPNetwork
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def validate_target(target: str, scan_type: str) -> str:
         # Raises ValueError for anything that is not a valid IP network.
         ipaddress.ip_network(target, strict=False)
     elif '/' in target or '\\' in target:
-        raise ValueError("Target must be a hostname or IP address, not a path or CIDR")
+        raise ValueError("Target must be a hostname or IP address; for CIDR use --scan-type network")
     return target
 
 
@@ -732,7 +732,7 @@ async def main():
     parser.add_argument('-t', '--target', help='Target IP, domain, or network (CIDR)')
     parser.add_argument('-p', '--ports', type=parse_ports,
                         help='Comma-separated ports or preset (top20/top100/top1000)')
-    parser.add_argument('--scan-type', choices=['port', 'network', 'nbt', 'smb', 'dns', 'auto'], default='port', help='Scan type')
+    parser.add_argument('--scan-type', choices=['port', 'network', 'nbt', 'smb', 'dns', 'auto'], default=None, help='Scan type (default: auto-detect CIDR as network, else port)')
     parser.add_argument('-c', '--concurrency', type=positive_int, default=100, help='Max concurrent connections (1-1000)')
     parser.add_argument('-o', '--output', default=None,
                         help='Output file (default: scan_results.<format>)')
@@ -797,6 +797,14 @@ async def main():
     if not args.target:
         parser.print_help()
         sys.exit(1)
+
+    if args.scan_type is None:
+        # Auto-detect: CIDR target means network discovery.
+        try:
+            ipaddress.ip_network(args.target.strip(), strict=False)
+            args.scan_type = 'network' if '/' in args.target else 'port'
+        except ValueError:
+            args.scan_type = 'port'
 
     try:
         args.target = validate_target(args.target, args.scan_type)
