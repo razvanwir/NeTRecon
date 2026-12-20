@@ -90,7 +90,7 @@ python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | Flag | Description | Default |
 |------|-------------|---------|
 | `-t, --target` | Target IP, domain, or network (CIDR) | (required) |
-| `-p, --ports` | Ports (22,80,443 or top20/top100/top1000) | `top100` |
+| `-p, --ports` | Ports (22,80,443, ranges like 1-1024, or top20/top100/top1000) | `top100` |
 | `--scan-type` | `port`, `network`, `nbt`, `smb`, `dns`, `auto` | `port` |
 | `-c, --concurrency` | Max concurrent connections (1-1000) | `100` |
 | `-o, --output` | Output JSON file | `scan_results.json` |
@@ -100,6 +100,9 @@ python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | `--quiet` | Log to `netrecon.log` only, nothing on the console | false |
 | `--udp` | UDP port scan (DNS/NTP/SNMP payloads; silence reports `open\|filtered`) | false |
 | `--max-hosts` | Max addresses allowed in network discovery | `4096` |
+| `--timeout` | Per-port timeout in seconds (0.1-60) | `2` |
+| `--format` | Output format: `json`, `csv` or `txt` | `json` |
+| `--version` | Print version and exit | — |
 
 Progress is logged to the console and to `netrecon.log`. Use `--quiet` for
 file-only logging.
