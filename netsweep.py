@@ -24,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from netaddr import IPNetwork
 
-__version__ = "1.3.1"
+__version__ = "1.3.2"
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +267,19 @@ _PORT_SERVICES = {
     993: "IMAPS", 995: "POP3S", 3306: "MySQL", 3389: "RDP",
     5432: "PostgreSQL", 6379: "Redis", 8000: "HTTP", 8080: "HTTP-Proxy",
     8443: "HTTPS-Alt", 9200: "Elasticsearch", 27017: "MongoDB",
+    111: "RPCbind", 135: "MS-RPC", 139: "NetBIOS", 161: "SNMP",
+    389: "LDAP", 465: "SMTPS", 514: "Syslog", 587: "SMTP-Submission",
+    636: "LDAPS", 873: "rsync", 1080: "SOCKS", 1194: "OpenVPN",
+    1433: "MSSQL", 1723: "PPTP", 2049: "NFS", 3128: "HTTP-Proxy",
+    5060: "SIP", 5900: "VNC", 5985: "WinRM", 7547: "TR-069",
+    8888: "HTTP-Alt", 10000: "Webmin", 11211: "Memcached",
+}
+
+_SECURITY_NOTES = {
+    21: "FTP sends credentials in clear text",
+    23: "Telnet is unencrypted - disable it and use SSH",
+    1723: "PPTP VPN is obsolete and insecure - use WireGuard/OpenVPN",
+    7547: "TR-069 router management exposed",
 }
 
 
@@ -846,7 +859,7 @@ async def run_scan(args, parser) -> dict:
                 args.target, ports, args.concurrency, args.timeout
             )
 
-        for port_info in open_ports:
+        async def enrich(port_info):
             banner = ""
             if args.banner:
                 banner = await grab_banner(
@@ -871,13 +884,27 @@ async def run_scan(args, parser) -> dict:
                 result["web"] = await detect_web_tech(
                     f"{scheme}://{args.target}:{port_info['port']}"
                 )
-
-            # SSL info
             if args.ssl_info and port_info["port"] in HTTPS_PORTS:
                 result["ssl"] = await get_ssl_info(args.target, port_info["port"])
+            note = _SECURITY_NOTES.get(port_info["port"])
+            if note:
+                result["note"] = note
+            return result
 
-            results["findings"].append(result)
-            logger.info(f"  Port {port_info['port']}: {port_info['status']} ({service})")
+        results["findings"] = list(await asyncio.gather(
+            *(enrich(p) for p in open_ports)))
+        for result in results["findings"]:
+            extra = ""
+            if result.get("version"):
+                extra += f" [{result['version']}]"
+            web = result.get("web") or {}
+            if web.get("title"):
+                extra += f" - {web['title']}"
+            logger.info(
+                f"  Port {result['port']}: {result['status']} "
+                f"({result['service']}){extra}")
+            if result.get("note"):
+                logger.warning(f"    ! {result['note']}")
 
         logger.info(f"Scan complete. Found {len(open_ports)} open port(s).")
 
