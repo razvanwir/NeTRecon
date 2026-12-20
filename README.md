@@ -1,4 +1,4 @@
-# NetRecon 🕵️
+# NetSweep 🕵️
 
 > Fast async network scanner for pentesters & bug bounty hunters.
 
@@ -6,7 +6,7 @@ Async port scanning, service detection, network discovery, banner grabbing, SSL 
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Tests](https://github.com/razvanwir/NeTRecon/actions/workflows/tests.yml/badge.svg)
+![Tests](https://github.com/razvanwir/NetSweep/actions/workflows/tests.yml/badge.svg)
 
 > ⚠️ **Authorized use only.** Only scan systems you own or have explicit
 > permission to test. Unauthorized scanning may be illegal where you live.
@@ -31,15 +31,15 @@ With [pipx](https://pipx.pypa.io/) (recommended), which installs the
 `netrecon` command in its own isolated environment:
 
 ```bash
-pipx install git+https://github.com/razvanwir/NeTRecon.git
+pipx install git+https://github.com/razvanwir/NetSweep.git
 netrecon -t <TARGET> -p 22,80,443
 ```
 
 Or from a local clone:
 
 ```bash
-git clone https://github.com/razvanwir/NeTRecon.git
-cd NeTRecon
+git clone https://github.com/razvanwir/NetSweep.git
+cd NetSweep
 pip install .
 ```
 
