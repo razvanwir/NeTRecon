@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NetRecon - Async Network Scanner Toolkit
+NetSweep - Async Network Scanner Toolkit
 
 Asynchronous network scanning tool for pentesters and bug bounty hunters.
 Only scan systems you own or have explicit permission to test.
@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import csv
 import io
+import re
 import json
 import logging
 import socket
@@ -23,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from netaddr import IPNetwork
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ def configure_logging(quiet: bool = False) -> None:
     """Log to a file, and to the console unless --quiet is given."""
     handlers: list[logging.Handler] = []
     try:
-        handlers.append(logging.FileHandler('netrecon.log'))
+        handlers.append(logging.FileHandler('netsweep.log'))
     except OSError:
         # A read-only working directory should not stop the scan.
         pass
@@ -302,6 +303,64 @@ def identify_service(banner: str, port: int) -> str:
     return _PORT_SERVICES.get(port, "Unknown")
 
 
+_VERSION_PATTERNS = [
+    # SSH-2.0-OpenSSH_9.6p1, SSH-2.0-dropbear_2022.83
+    re.compile(r"SSH-[\d.]+-([A-Za-z][\w.-]*?)[_ ](\d[\w.]*)"),
+    # Server: Apache/2.4.58, nginx/1.24.0, Microsoft-IIS/10.0
+    re.compile(r"(?:Server:\s*)?(Apache|nginx|Microsoft-IIS|lighttpd|"
+               r"LiteSpeed|Caddy|Jetty|Tomcat|gunicorn|uvicorn|"
+               r"OpenResty|cloudflare)[/ ](\d[\w.]*)", re.IGNORECASE),
+    # 220 (vsFTPd 3.0.5), ProFTPD 1.3.8, Pure-FTPd
+    re.compile(r"(vsFTPd|ProFTPD|Pure-FTPd|FileZilla Server)[ /](\d[\w.]*)",
+               re.IGNORECASE),
+    # 220 mail.example.com ESMTP Postfix (Ubuntu) / Exim 4.96
+    re.compile(r"(Postfix|Exim|Sendmail|Microsoft ESMTP MAIL Service)"
+               r"(?:[ /](\d[\w.]*))?", re.IGNORECASE),
+    # MySQL/MariaDB greeting carries the version early: 8.0.36, 10.11.6-MariaDB
+    re.compile(r"(\d+\.\d+\.\d+)[- ]?(MariaDB|MySQL)", re.IGNORECASE),
+    re.compile(r"(MariaDB|MySQL)[ /](\d[\w.]*)", re.IGNORECASE),
+    # Redis, PostgreSQL, MongoDB, Elasticsearch banners
+    re.compile(r"(Redis|PostgreSQL|MongoDB|Elasticsearch)[ /v]*(\d[\w.]*)",
+               re.IGNORECASE),
+    # Dovecot ready, Cyrus IMAP
+    re.compile(r"(Dovecot|Cyrus IMAP)(?:[ /](\d[\w.]*))?", re.IGNORECASE),
+]
+
+
+def extract_version(banner: str) -> str:
+    """Pull a product/version string out of a service banner, if present."""
+    text = banner or ""
+    for pattern in _VERSION_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            product, version = match.group(1), match.group(2)
+            # MySQL pattern captures version first.
+            if product[0].isdigit():
+                product, version = version, product
+            return f"{product} {version}" if version else product
+    return ""
+
+
+def extract_title(html: str) -> str:
+    """Return the <title> of an HTML page, whitespace-normalized."""
+    match = re.search(r"<title[^>]*>(.*?)</title>", html or "",
+                      re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    return " ".join(match.group(1).split())[:200]
+
+
+def read_targets_file(path: str) -> list[str]:
+    """Read scan targets from a file: one per line, # comments allowed."""
+    targets = []
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if line and line not in targets:
+                targets.append(line)
+    return targets
+
+
 async def detect_service(target: str, port: int, banner: str = "") -> str:
     """Name the service on a port, preferring banner evidence."""
     return identify_service(banner, port)
@@ -387,7 +446,8 @@ async def detect_web_tech(url: str) -> dict:
 
                 # Read at most ~50 KB of the same response body.
                 body_bytes = await resp.content.read(50000)
-                body = body_bytes.decode('utf-8', errors='ignore').lower()
+                raw_body = body_bytes.decode('utf-8', errors='ignore')
+                body = raw_body.lower()
 
                 tech = []
                 if 'nginx' in server.lower(): tech.append('nginx')
@@ -402,6 +462,7 @@ async def detect_web_tech(url: str) -> dict:
 
                 return {
                     "status": resp.status,
+                    "title": extract_title(raw_body),
                     "server": server,
                     "powered_by": powered,
                     "tech_detected": tech,
@@ -626,6 +687,9 @@ async def auto_scan(target: str, concurrency: int = 100) -> dict:
         port_result = {"port": port, "service": service}
         if banner:
             port_result["banner"] = banner[:200]
+            version = extract_version(banner)
+            if version:
+                port_result["version"] = version
             logger.info(f"     Banner: {banner[:80]}...")
 
         # Service-specific enumeration. HTTPS ports get both the web
@@ -662,7 +726,7 @@ async def auto_scan(target: str, concurrency: int = 100) -> dict:
 
 async def main():
     parser = argparse.ArgumentParser(
-        prog='netrecon',
+        prog='netsweep',
         description='⚡ Fast async network scanner for pentesters & bug bounty hunters'
     )
     parser.add_argument('-t', '--target', help='Target IP, domain, or network (CIDR)')
@@ -677,16 +741,22 @@ async def main():
     parser.add_argument('--timeout', type=float, default=2.0,
                         help='Per-port timeout in seconds (0.1-60, default 2)')
     parser.add_argument('--version', action='version',
-                        version=f'netrecon {__version__}')
+                        version=f'netsweep {__version__}')
     parser.add_argument('--banner', action='store_true', help='Grab banners from open ports')
     parser.add_argument('--ssl-info', action='store_true', help='Get SSL certificate info')
     parser.add_argument('--wordlist', help='Wordlist for DNS subdomain brute-force')
     parser.add_argument('--quiet', action='store_true',
-                        help='Log to netrecon.log only, nothing on the console')
+                        help='Log to netsweep.log only, nothing on the console')
     parser.add_argument('--max-hosts', type=int, default=4096,
                         help='Refuse network scans larger than this many addresses')
     parser.add_argument('--udp', action='store_true',
                         help='Probe UDP instead of TCP (port scan only)')
+    parser.add_argument('-iL', '--target-file', metavar='FILE',
+                        help='Read targets from FILE, one per line '
+                             '(port and auto scans)')
+    parser.add_argument('-A', '--aggressive', action='store_true',
+                        help='Aggressive: banner grab + version detection '
+                             '+ SSL info + web tech, like nmap -A')
 
     args = parser.parse_args()
     if not 0.1 <= args.timeout <= 60:
@@ -694,6 +764,35 @@ async def main():
     if args.output is None:
         args.output = f'scan_results.{args.format}'
     configure_logging(quiet=args.quiet)
+
+    if args.aggressive:
+        args.banner = True
+        args.ssl_info = True
+
+    if args.target_file:
+        if args.scan_type not in ('port', 'auto'):
+            parser.error("--target-file works with port and auto scans")
+        try:
+            targets = read_targets_file(args.target_file)
+        except OSError as e:
+            parser.error(f"Cannot read target file: {e}")
+        if not targets:
+            parser.error("Target file is empty")
+        try:
+            targets = [validate_target(t, args.scan_type) for t in targets]
+        except ValueError as e:
+            parser.error(str(e))
+        all_results = []
+        for target in targets:
+            args.target = target
+            all_results.append(await run_scan(args, parser))
+        save_results(
+            {"targets": all_results,
+             "timestamp": datetime.now().isoformat(),
+             "findings": [f for r in all_results
+                          for f in r.get("findings", [])]},
+            args.output, args.format)
+        return
 
     if not args.target:
         parser.print_help()
@@ -704,6 +803,13 @@ async def main():
     except ValueError as e:
         parser.error(str(e))
 
+    results = await run_scan(args, parser)
+    save_results(results, args.output, args.format)
+
+
+async def run_scan(args, parser) -> dict:
+    """Run one scan for args.target and return its results dict."""
+
     results = {
         "target": args.target,
         "scan_type": args.scan_type,
@@ -713,9 +819,7 @@ async def main():
 
     # Auto mode
     if args.scan_type == 'auto':
-        results = await auto_scan(args.target, args.concurrency)
-        save_results(results, args.output, args.format)
-        return
+        return await auto_scan(args.target, args.concurrency)
 
     ports = args.ports or []
 
@@ -748,6 +852,17 @@ async def main():
                 result["protocol"] = "udp"
             if banner:
                 result["banner"] = banner[:200]
+                version = extract_version(banner)
+                if version:
+                    result["version"] = version
+            if args.aggressive and (
+                port_info["port"] in HTTP_PORTS | HTTPS_PORTS
+                or service in ("HTTP", "HTTPS")
+            ):
+                scheme = "https" if port_info["port"] in HTTPS_PORTS else "http"
+                result["web"] = await detect_web_tech(
+                    f"{scheme}://{args.target}:{port_info['port']}"
+                )
 
             # SSL info
             if args.ssl_info and port_info["port"] in HTTPS_PORTS:
@@ -799,11 +914,11 @@ async def main():
         results["findings"] = dns_results
         logger.info(f"DNS enum complete. Found {len(dns_results)} subdomain(s).")
 
-    save_results(results, args.output, args.format)
+    return results
 
 
 def run():
-    """Synchronous entry point for the `netrecon` console script."""
+    """Synchronous entry point for the `netsweep` console script."""
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

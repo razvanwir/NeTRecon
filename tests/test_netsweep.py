@@ -13,86 +13,86 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import netrecon
+import netsweep
 
 
 class ParsePortsTests(unittest.TestCase):
     def test_preset(self):
-        self.assertEqual(netrecon.parse_ports("top20"), netrecon.COMMON_PORTS["top20"])
+        self.assertEqual(netsweep.parse_ports("top20"), netsweep.COMMON_PORTS["top20"])
 
     def test_list_with_spaces_and_duplicates(self):
-        self.assertEqual(netrecon.parse_ports("22, 80,22,443"), [22, 80, 443])
+        self.assertEqual(netsweep.parse_ports("22, 80,22,443"), [22, 80, 443])
 
     def test_rejects_out_of_range(self):
         for value in ("0", "65536", "-1", "22,70000"):
             with self.assertRaises(argparse.ArgumentTypeError):
-                netrecon.parse_ports(value)
+                netsweep.parse_ports(value)
 
     def test_rejects_garbage(self):
         for value in ("abc", "22,http", ""):
             with self.assertRaises(argparse.ArgumentTypeError):
-                netrecon.parse_ports(value)
+                netsweep.parse_ports(value)
 
 
 class PositiveIntTests(unittest.TestCase):
     def test_valid(self):
-        self.assertEqual(netrecon.positive_int("100"), 100)
+        self.assertEqual(netsweep.positive_int("100"), 100)
 
     def test_rejects_zero_negative_and_huge(self):
         for value in ("0", "-5", "1001", "many"):
             with self.assertRaises(argparse.ArgumentTypeError):
-                netrecon.positive_int(value)
+                netsweep.positive_int(value)
 
 
 class ValidateTargetTests(unittest.TestCase):
     def test_accepts_hostname_and_ip(self):
-        self.assertEqual(netrecon.validate_target("example.com", "port"), "example.com")
-        self.assertEqual(netrecon.validate_target("192.168.1.1", "auto"), "192.168.1.1")
+        self.assertEqual(netsweep.validate_target("example.com", "port"), "example.com")
+        self.assertEqual(netsweep.validate_target("192.168.1.1", "auto"), "192.168.1.1")
 
     def test_accepts_cidr_for_network_scan(self):
         self.assertEqual(
-            netrecon.validate_target("192.168.1.0/24", "network"), "192.168.1.0/24"
+            netsweep.validate_target("192.168.1.0/24", "network"), "192.168.1.0/24"
         )
 
     def test_rejects_option_like_targets(self):
         for target in ("-oProxyCommand=evil", "--help", "-"):
             with self.assertRaises(ValueError):
-                netrecon.validate_target(target, "smb")
+                netsweep.validate_target(target, "smb")
 
     def test_rejects_whitespace_and_paths(self):
         for target in ("exa mple.com", "example.com/path", "192.168.1.0/24"):
             with self.assertRaises(ValueError):
-                netrecon.validate_target(target, "port")
+                netsweep.validate_target(target, "port")
 
     def test_rejects_bad_cidr(self):
         with self.assertRaises(ValueError):
-            netrecon.validate_target("999.168.1.0/24", "network")
+            netsweep.validate_target("999.168.1.0/24", "network")
 
 
 class PresetTests(unittest.TestCase):
     def test_preset_sizes_and_uniqueness(self):
         for name, size in (("top20", 20), ("top100", 100), ("top1000", 1000)):
-            ports = netrecon.COMMON_PORTS[name]
+            ports = netsweep.COMMON_PORTS[name]
             self.assertEqual(len(ports), size, name)
             self.assertEqual(len(set(ports)), size, name)
             self.assertTrue(all(1 <= p <= 65535 for p in ports), name)
 
     def test_presets_are_nested(self):
         self.assertTrue(
-            set(netrecon.COMMON_PORTS["top20"])
-            <= set(netrecon.COMMON_PORTS["top100"])
+            set(netsweep.COMMON_PORTS["top20"])
+            <= set(netsweep.COMMON_PORTS["top100"])
         )
         self.assertTrue(
-            set(netrecon.COMMON_PORTS["top100"])
-            <= set(netrecon.COMMON_PORTS["top1000"])
+            set(netsweep.COMMON_PORTS["top100"])
+            <= set(netsweep.COMMON_PORTS["top1000"])
         )
 
 
 class DetectServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_known_and_unknown_ports(self):
-        self.assertEqual(await netrecon.detect_service("127.0.0.1", 22), "SSH")
-        self.assertEqual(await netrecon.detect_service("127.0.0.1", 443), "HTTPS")
-        self.assertEqual(await netrecon.detect_service("127.0.0.1", 59999), "Unknown")
+        self.assertEqual(await netsweep.detect_service("127.0.0.1", 22), "SSH")
+        self.assertEqual(await netsweep.detect_service("127.0.0.1", 443), "HTTPS")
+        self.assertEqual(await netsweep.detect_service("127.0.0.1", 59999), "Unknown")
 
     def test_banner_fingerprint_beats_port_number(self):
         cases = [
@@ -109,7 +109,7 @@ class DetectServiceTests(unittest.IsolatedAsyncioTestCase):
         ]
         for banner, port, expected in cases:
             self.assertEqual(
-                netrecon.identify_service(banner, port), expected, banner
+                netsweep.identify_service(banner, port), expected, banner
             )
 
 
@@ -126,7 +126,7 @@ class ScanPortTests(unittest.IsolatedAsyncioTestCase):
 
         server, port = await _start_server(handler)
         try:
-            result = await netrecon.scan_port("127.0.0.1", port, timeout=2.0)
+            result = await netsweep.scan_port("127.0.0.1", port, timeout=2.0)
             self.assertEqual(result, {"port": port, "status": "open"})
         finally:
             server.close()
@@ -140,7 +140,7 @@ class ScanPortTests(unittest.IsolatedAsyncioTestCase):
         server.close()
         await server.wait_closed()
 
-        result = await netrecon.scan_port("127.0.0.1", port, timeout=2.0)
+        result = await netsweep.scan_port("127.0.0.1", port, timeout=2.0)
         self.assertEqual(result["status"], "closed")
 
     async def test_scan_ports_returns_only_open(self):
@@ -149,7 +149,7 @@ class ScanPortTests(unittest.IsolatedAsyncioTestCase):
 
         server, port = await _start_server(handler)
         try:
-            results = await netrecon.scan_ports("127.0.0.1", [port], concurrency=10)
+            results = await netsweep.scan_ports("127.0.0.1", [port], concurrency=10)
             self.assertEqual([r["port"] for r in results], [port])
         finally:
             server.close()
@@ -171,7 +171,7 @@ class UdpScanTests(unittest.IsolatedAsyncioTestCase):
         )
         port = transport.get_extra_info("sockname")[1]
         try:
-            result = await netrecon.scan_udp_port("127.0.0.1", port, timeout=2.0)
+            result = await netsweep.scan_udp_port("127.0.0.1", port, timeout=2.0)
             if result["status"] == "open|filtered":
                 # Some sandboxes block UDP replies on localhost entirely;
                 # the open path is exercised wherever UDP loopback works.
@@ -192,7 +192,7 @@ class UdpScanTests(unittest.IsolatedAsyncioTestCase):
         )
         port = transport.get_extra_info("sockname")[1]
         transport.close()
-        result = await netrecon.scan_udp_port("127.0.0.1", port, timeout=1.0)
+        result = await netsweep.scan_udp_port("127.0.0.1", port, timeout=1.0)
         self.assertIn(result["status"], ("closed", "open|filtered"))
 
 
@@ -205,7 +205,7 @@ class BannerAndWebTests(unittest.IsolatedAsyncioTestCase):
 
         server, port = await _start_server(handler)
         try:
-            banner = await netrecon.grab_banner("127.0.0.1", port, timeout=2.0)
+            banner = await netsweep.grab_banner("127.0.0.1", port, timeout=2.0)
             self.assertIn("SSH-2.0-TestServer", banner)
         finally:
             server.close()
@@ -231,7 +231,7 @@ class BannerAndWebTests(unittest.IsolatedAsyncioTestCase):
 
         server, port = await _start_server(handler)
         try:
-            info = await netrecon.detect_web_tech(f"http://127.0.0.1:{port}")
+            info = await netsweep.detect_web_tech(f"http://127.0.0.1:{port}")
             self.assertEqual(info["status"], 200)
             self.assertIn("nginx", info["tech_detected"])
             self.assertIn("WordPress", info["tech_detected"])
@@ -269,7 +269,7 @@ class SslInfoTests(unittest.IsolatedAsyncioTestCase):
             )
             port = server.sockets[0].getsockname()[1]
             try:
-                info = await netrecon.get_ssl_info("127.0.0.1", port)
+                info = await netsweep.get_ssl_info("127.0.0.1", port)
                 self.assertNotIn("error", info)
                 self.assertTrue(info["cipher"])
             finally:
@@ -280,7 +280,7 @@ class SslInfoTests(unittest.IsolatedAsyncioTestCase):
 class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_wordlist_is_an_error(self):
         with self.assertRaises(FileNotFoundError):
-            await netrecon.dns_enum("example.com", "/nonexistent/wordlist.txt")
+            await netsweep.dns_enum("example.com", "/nonexistent/wordlist.txt")
 
     async def test_resolves_concurrently_and_keeps_order(self):
         import socket as socket_module
@@ -298,9 +298,9 @@ class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
             wordlist_path = wordlist.name
 
         with mock.patch.object(
-            netrecon.socket, "gethostbyname", side_effect=fake_resolve
+            netsweep.socket, "gethostbyname", side_effect=fake_resolve
         ):
-            found = await netrecon.dns_enum(
+            found = await netsweep.dns_enum(
                 "example.com", wordlist_path, concurrency=10
             )
         self.assertEqual(
@@ -321,9 +321,9 @@ class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
         # Everything resolves to the same address, including the random
         # wildcard probe: classic wildcard DNS.
         with mock.patch.object(
-            netrecon.socket, "gethostbyname", return_value="192.0.2.99"
+            netsweep.socket, "gethostbyname", return_value="192.0.2.99"
         ):
-            found = await netrecon.dns_enum(
+            found = await netsweep.dns_enum(
                 "example.com", wordlist_path, concurrency=10
             )
         self.assertEqual(found, [])
@@ -332,29 +332,29 @@ class DnsEnumTests(unittest.IsolatedAsyncioTestCase):
 class NetworkDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_refuses_oversized_network(self):
         with self.assertRaises(ValueError):
-            await netrecon.network_discovery("10.0.0.0/8")
+            await netsweep.network_discovery("10.0.0.0/8")
 
     async def test_refuses_network_over_custom_limit(self):
         with self.assertRaises(ValueError):
-            await netrecon.network_discovery("192.168.1.0/24", max_hosts=16)
+            await netsweep.network_discovery("192.168.1.0/24", max_hosts=16)
 
 
 class PortRangeTests(unittest.TestCase):
     def test_range(self):
-        self.assertEqual(netrecon.parse_ports("8000-8003"),
+        self.assertEqual(netsweep.parse_ports("8000-8003"),
                          [8000, 8001, 8002, 8003])
 
     def test_mixed_ports_and_ranges_dedupe(self):
-        self.assertEqual(netrecon.parse_ports("22,80-82,81"),
+        self.assertEqual(netsweep.parse_ports("22,80-82,81"),
                          [22, 80, 81, 82])
 
     def test_reversed_range_rejected(self):
         with self.assertRaises(Exception):
-            netrecon.parse_ports("100-50")
+            netsweep.parse_ports("100-50")
 
     def test_range_out_of_bounds_rejected(self):
         with self.assertRaises(Exception):
-            netrecon.parse_ports("65530-70000")
+            netsweep.parse_ports("65530-70000")
 
 
 class FormatResultsTests(unittest.TestCase):
@@ -371,30 +371,78 @@ class FormatResultsTests(unittest.TestCase):
 
     def test_json_roundtrip(self):
         import json as _json
-        self.assertEqual(_json.loads(netrecon.format_results(
+        self.assertEqual(_json.loads(netsweep.format_results(
             self.RESULTS, "json")), self.RESULTS)
 
     def test_csv_header_and_rows(self):
-        out = netrecon.format_results(self.RESULTS, "csv")
+        out = netsweep.format_results(self.RESULTS, "csv")
         lines = out.strip().splitlines()
         self.assertEqual(lines[0], "port,status,service,ssl")
         self.assertIn("22,open,SSH", lines[1])
         self.assertIn("Test CA", lines[2])
 
     def test_txt_lists_findings(self):
-        out = netrecon.format_results(self.RESULTS, "txt")
+        out = netsweep.format_results(self.RESULTS, "txt")
         self.assertIn("Target: 127.0.0.1", out)
         self.assertIn("port=22", out)
         self.assertIn("service=HTTPS", out)
 
     def test_unknown_format_rejected(self):
         with self.assertRaises(ValueError):
-            netrecon.format_results(self.RESULTS, "yaml")
+            netsweep.format_results(self.RESULTS, "yaml")
 
 
 class VersionTests(unittest.TestCase):
     def test_version_is_set(self):
-        self.assertRegex(netrecon.__version__, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(netsweep.__version__, r"^\d+\.\d+\.\d+$")
+
+
+class ExtractVersionTests(unittest.TestCase):
+    def test_openssh(self):
+        self.assertEqual(
+            netsweep.extract_version("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13"),
+            "OpenSSH 9.6p1")
+
+    def test_apache_server_header(self):
+        self.assertEqual(
+            netsweep.extract_version("HTTP/1.1 200 OK\r\nServer: Apache/2.4.58"),
+            "Apache 2.4.58")
+
+    def test_vsftpd(self):
+        self.assertEqual(netsweep.extract_version("220 (vsFTPd 3.0.5)"),
+                         "vsFTPd 3.0.5")
+
+    def test_mariadb(self):
+        self.assertEqual(
+            netsweep.extract_version("5.5.5-10.11.6-MariaDB-0ubuntu0"),
+            "MariaDB 10.11.6")
+
+    def test_no_version(self):
+        self.assertEqual(netsweep.extract_version("hello there"), "")
+        self.assertEqual(netsweep.extract_version(""), "")
+
+
+class ExtractTitleTests(unittest.TestCase):
+    def test_title(self):
+        self.assertEqual(
+            netsweep.extract_title("<html><head><title> My  Site </title>"),
+            "My Site")
+
+    def test_no_title(self):
+        self.assertEqual(netsweep.extract_title("<html><body>x</body>"), "")
+
+
+class ReadTargetsFileTests(unittest.TestCase):
+    def test_comments_blanks_and_dupes(self):
+        import tempfile, os
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("127.0.0.1\n# comment\n\nexample.com # inline\n127.0.0.1\n")
+            path = f.name
+        try:
+            self.assertEqual(netsweep.read_targets_file(path),
+                             ["127.0.0.1", "example.com"])
+        finally:
+            os.unlink(path)
 
 
 if __name__ == "__main__":

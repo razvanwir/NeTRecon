@@ -28,11 +28,11 @@ Async port scanning, service detection, network discovery, banner grabbing, SSL 
 ## Installation
 
 With [pipx](https://pipx.pypa.io/) (recommended), which installs the
-`netrecon` command in its own isolated environment:
+`netsweep` command in its own isolated environment:
 
 ```bash
 pipx install git+https://github.com/razvanwir/NetSweep.git
-netrecon -t <TARGET> -p 22,80,443
+netsweep -t <TARGET> -p 22,80,443
 ```
 
 Or from a local clone:
@@ -45,44 +45,56 @@ pip install .
 
 For development without installing, create a venv and install the
 dependencies with `pip install -r requirements.txt`, then run
-`python netrecon.py ...` as in the examples below.
+`python netsweep.py ...` as in the examples below.
 
 ## Usage
 
 ### Port Scan (default)
 
 ```bash
-python netrecon.py -t <TARGET> -p 22,80,443,3389
+python netsweep.py -t <TARGET> -p 22,80,443,3389
 ```
 
 ### Auto Mode
 
 ```bash
-python netrecon.py -t <TARGET> --scan-type auto
+python netsweep.py -t <TARGET> --scan-type auto
 ```
 
 ### Network Discovery
 
 ```bash
-python netrecon.py -t <CIDR> --scan-type network
+python netsweep.py -t <CIDR> --scan-type network
 ```
 
 ### SMB Enumeration
 
 ```bash
-python netrecon.py -t <TARGET> --scan-type smb
+python netsweep.py -t <TARGET> --scan-type smb
 ```
 
 ### NBT Scan
 
 ```bash
-python netrecon.py -t <TARGET> --scan-type nbt
+python netsweep.py -t <TARGET> --scan-type nbt
+```
+
+### Aggressive Scan (banner, version, SSL, web tech)
+
+```bash
+python netsweep.py -t <TARGET> -A
+```
+
+### Multiple Targets From a File
+
+```bash
+python netsweep.py -iL targets.txt -p 22,80,443
 ```
 
 ### DNS Enumeration
 
 ```bash
-python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
+python netsweep.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 ```
 
 ## Options
@@ -103,6 +115,8 @@ python netrecon.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | `--timeout` | Per-port timeout in seconds (0.1-60) | `2` |
 | `--format` | Output format: `json`, `csv` or `txt` | `json` |
 | `--version` | Print version and exit | — |
+| `-iL, --target-file` | Read targets from a file, one per line (port/auto) | — |
+| `-A, --aggressive` | Banner + version detection + SSL info + web tech (like nmap `-A`) | false |
 
 Progress is logged to the console and to `netrecon.log`. Use `--quiet` for
 file-only logging.
