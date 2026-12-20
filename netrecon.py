@@ -8,6 +8,8 @@ Only scan systems you own or have explicit permission to test.
 
 import argparse
 import asyncio
+import csv
+import io
 import json
 import logging
 import socket
@@ -20,6 +22,8 @@ from pathlib import Path
 
 import aiohttp
 from netaddr import IPNetwork
+
+__version__ = "1.2.0"
 
 logger = logging.getLogger(__name__)
 
@@ -85,16 +89,39 @@ def parse_ports(value: str) -> list[int]:
         part = part.strip()
         if not part:
             continue
-        try:
-            port = int(part)
-        except ValueError:
-            raise argparse.ArgumentTypeError(
-                f"Invalid port {part!r}. Use e.g. 22,80,443 or top20/top100/top1000"
-            )
-        if not 1 <= port <= 65535:
-            raise argparse.ArgumentTypeError(f"Port out of range (1-65535): {port}")
-        if port not in ports:
-            ports.append(port)
+        # Accept ranges like 1-1024 alongside single ports: 22,80,8000-8010
+        if '-' in part:
+            bounds = part.split('-', 1)
+            try:
+                start, end = int(bounds[0]), int(bounds[1])
+            except ValueError:
+                raise argparse.ArgumentTypeError(
+                    f"Invalid port range {part!r}. Use e.g. 1-1024"
+                )
+            if not (1 <= start <= 65535 and 1 <= end <= 65535):
+                raise argparse.ArgumentTypeError(
+                    f"Port range out of range (1-65535): {part}"
+                )
+            if start > end:
+                raise argparse.ArgumentTypeError(
+                    f"Port range start is after its end: {part}"
+                )
+            candidates = range(start, end + 1)
+        else:
+            try:
+                candidates = [int(part)]
+            except ValueError:
+                raise argparse.ArgumentTypeError(
+                    f"Invalid port {part!r}. Use e.g. 22,80,443, "
+                    "1-1024 or top20/top100/top1000"
+                )
+            if not 1 <= candidates[0] <= 65535:
+                raise argparse.ArgumentTypeError(
+                    f"Port out of range (1-65535): {candidates[0]}"
+                )
+        for port in candidates:
+            if port not in ports:
+                ports.append(port)
     if not ports:
         raise argparse.ArgumentTypeError("No ports given")
     return ports
@@ -147,13 +174,14 @@ async def scan_port(target: str, port: int, timeout: float = 2.0) -> dict:
         return {"port": port, "status": "error", "error": str(e)}
 
 
-async def scan_ports(target: str, ports: list[int], concurrency: int = 100) -> list[dict]:
+async def scan_ports(target: str, ports: list[int], concurrency: int = 100,
+                     timeout: float = 2.0) -> list[dict]:
     """Scan multiple TCP ports asynchronously."""
     semaphore = asyncio.Semaphore(concurrency)
 
     async def limited_scan(port):
         async with semaphore:
-            return await scan_port(target, port)
+            return await scan_port(target, port, timeout)
 
     tasks = [limited_scan(p) for p in ports]
     results = await asyncio.gather(*tasks)
@@ -219,13 +247,14 @@ async def scan_udp_port(target: str, port: int, timeout: float = 2.0) -> dict:
 
 
 async def scan_udp_ports(target: str, ports: list[int],
-                         concurrency: int = 100) -> list[dict]:
+                         concurrency: int = 100,
+                         timeout: float = 2.0) -> list[dict]:
     """Probe multiple UDP ports concurrently, keeping non-closed results."""
     semaphore = asyncio.Semaphore(concurrency)
 
     async def limited_scan(port):
         async with semaphore:
-            return await scan_udp_port(target, port)
+            return await scan_udp_port(target, port, timeout)
 
     results = await asyncio.gather(*(limited_scan(p) for p in ports))
     return [r for r in results if r["status"] != "closed"]
@@ -526,11 +555,50 @@ async def smb_enum(target: str) -> list[dict]:
     return results
 
 
-def save_results(results: dict, output_file: str = "scan_results.json"):
-    """Save scan results to JSON file."""
+def format_results(results: dict, fmt: str = "json") -> str:
+    """Render scan results as JSON, CSV or plain text."""
+    findings = results.get("findings", [])
+    if fmt == "json":
+        return json.dumps(results, indent=2)
+    if fmt == "csv":
+        # Union of keys across findings, in first-seen order; nested
+        # values (e.g. SSL details) are JSON-encoded into their cell.
+        keys: list[str] = []
+        for finding in findings:
+            for key in finding:
+                if key not in keys:
+                    keys.append(key)
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=keys or ["result"])
+        writer.writeheader()
+        for finding in findings:
+            writer.writerow({
+                key: json.dumps(value) if isinstance(value, (dict, list))
+                else value
+                for key, value in finding.items()
+            })
+        return buffer.getvalue()
+    if fmt == "txt":
+        lines = [
+            f"Target: {results.get('target', '')}",
+            f"Scan type: {results.get('scan_type', '')}",
+            f"Timestamp: {results.get('timestamp', '')}",
+            "",
+        ]
+        for finding in findings:
+            lines.append("  ".join(
+                f"{key}={value}" for key, value in finding.items()
+                if not isinstance(value, (dict, list))
+            ))
+        return "\n".join(lines) + "\n"
+    raise ValueError(f"Unknown output format: {fmt}")
+
+
+def save_results(results: dict, output_file: str = "scan_results.json",
+                 fmt: str = "json"):
+    """Save scan results to a file in the chosen format."""
     output_path = Path(output_file)
-    with open(output_path, 'w') as f:
-        json.dump(results, f, indent=2)
+    output_path.write_text(format_results(results, fmt))
     logger.info(f"Results saved to {output_path}")
 
 
@@ -602,7 +670,14 @@ async def main():
                         help='Comma-separated ports or preset (top20/top100/top1000)')
     parser.add_argument('--scan-type', choices=['port', 'network', 'nbt', 'smb', 'dns', 'auto'], default='port', help='Scan type')
     parser.add_argument('-c', '--concurrency', type=positive_int, default=100, help='Max concurrent connections (1-1000)')
-    parser.add_argument('-o', '--output', default='scan_results.json', help='Output JSON file')
+    parser.add_argument('-o', '--output', default=None,
+                        help='Output file (default: scan_results.<format>)')
+    parser.add_argument('--format', choices=['json', 'csv', 'txt'], default='json',
+                        help='Output format')
+    parser.add_argument('--timeout', type=float, default=2.0,
+                        help='Per-port timeout in seconds (0.1-60, default 2)')
+    parser.add_argument('--version', action='version',
+                        version=f'netrecon {__version__}')
     parser.add_argument('--banner', action='store_true', help='Grab banners from open ports')
     parser.add_argument('--ssl-info', action='store_true', help='Get SSL certificate info')
     parser.add_argument('--wordlist', help='Wordlist for DNS subdomain brute-force')
@@ -614,6 +689,10 @@ async def main():
                         help='Probe UDP instead of TCP (port scan only)')
 
     args = parser.parse_args()
+    if not 0.1 <= args.timeout <= 60:
+        parser.error("--timeout must be between 0.1 and 60 seconds")
+    if args.output is None:
+        args.output = f'scan_results.{args.format}'
     configure_logging(quiet=args.quiet)
 
     if not args.target:
@@ -635,7 +714,7 @@ async def main():
     # Auto mode
     if args.scan_type == 'auto':
         results = await auto_scan(args.target, args.concurrency)
-        save_results(results, args.output)
+        save_results(results, args.output, args.format)
         return
 
     ports = args.ports or []
@@ -648,15 +727,19 @@ async def main():
         logger.info(f"Scanning ports {ports[:10]}... on {args.target}")
         if args.udp:
             open_ports = await scan_udp_ports(
-                args.target, ports, args.concurrency
+                args.target, ports, args.concurrency, args.timeout
             )
         else:
-            open_ports = await scan_ports(args.target, ports, args.concurrency)
+            open_ports = await scan_ports(
+                args.target, ports, args.concurrency, args.timeout
+            )
 
         for port_info in open_ports:
             banner = ""
             if args.banner:
-                banner = await grab_banner(args.target, port_info["port"])
+                banner = await grab_banner(
+                    args.target, port_info["port"], max(args.timeout, 3.0)
+                )
             service = await detect_service(
                 args.target, port_info["port"], banner
             )
@@ -716,7 +799,7 @@ async def main():
         results["findings"] = dns_results
         logger.info(f"DNS enum complete. Found {len(dns_results)} subdomain(s).")
 
-    save_results(results, args.output)
+    save_results(results, args.output, args.format)
 
 
 def run():

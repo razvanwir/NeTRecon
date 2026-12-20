@@ -339,5 +339,63 @@ class NetworkDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             await netrecon.network_discovery("192.168.1.0/24", max_hosts=16)
 
 
+class PortRangeTests(unittest.TestCase):
+    def test_range(self):
+        self.assertEqual(netrecon.parse_ports("8000-8003"),
+                         [8000, 8001, 8002, 8003])
+
+    def test_mixed_ports_and_ranges_dedupe(self):
+        self.assertEqual(netrecon.parse_ports("22,80-82,81"),
+                         [22, 80, 81, 82])
+
+    def test_reversed_range_rejected(self):
+        with self.assertRaises(Exception):
+            netrecon.parse_ports("100-50")
+
+    def test_range_out_of_bounds_rejected(self):
+        with self.assertRaises(Exception):
+            netrecon.parse_ports("65530-70000")
+
+
+class FormatResultsTests(unittest.TestCase):
+    RESULTS = {
+        "target": "127.0.0.1",
+        "scan_type": "port",
+        "timestamp": "2026-12-20T00:00:00",
+        "findings": [
+            {"port": 22, "status": "open", "service": "SSH"},
+            {"port": 443, "status": "open", "service": "HTTPS",
+             "ssl": {"issuer": "Test CA"}},
+        ],
+    }
+
+    def test_json_roundtrip(self):
+        import json as _json
+        self.assertEqual(_json.loads(netrecon.format_results(
+            self.RESULTS, "json")), self.RESULTS)
+
+    def test_csv_header_and_rows(self):
+        out = netrecon.format_results(self.RESULTS, "csv")
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[0], "port,status,service,ssl")
+        self.assertIn("22,open,SSH", lines[1])
+        self.assertIn("Test CA", lines[2])
+
+    def test_txt_lists_findings(self):
+        out = netrecon.format_results(self.RESULTS, "txt")
+        self.assertIn("Target: 127.0.0.1", out)
+        self.assertIn("port=22", out)
+        self.assertIn("service=HTTPS", out)
+
+    def test_unknown_format_rejected(self):
+        with self.assertRaises(ValueError):
+            netrecon.format_results(self.RESULTS, "yaml")
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_is_set(self):
+        self.assertRegex(netrecon.__version__, r"^\d+\.\d+\.\d+$")
+
+
 if __name__ == "__main__":
     unittest.main()
