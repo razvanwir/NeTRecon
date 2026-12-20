@@ -109,7 +109,8 @@ python netsweep.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | `--banner` | Grab banners from open ports | false |
 | `--ssl-info` | Get SSL certificate info | false |
 | `--wordlist` | Wordlist for DNS subdomain brute-force | built-in list |
-| `--quiet` | Log to `netrecon.log` only, nothing on the console | false |
+| `--quiet` | Log to `netsweep.log` only, nothing on the console | false |
+| `--no-banner` | Do not print the ASCII banner on interactive runs | false |
 | `--udp` | UDP port scan (DNS/NTP/SNMP payloads; silence reports `open\|filtered`) | false |
 | `--max-hosts` | Max addresses allowed in network discovery | `4096` |
 | `--timeout` | Per-port timeout in seconds (0.1-60) | `2` |
@@ -118,8 +119,11 @@ python netsweep.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 | `-iL, --target-file` | Read targets from a file, one per line (port/auto) | — |
 | `-A, --aggressive` | Banner + version detection + SSL info + web tech (like nmap `-A`) | false |
 
-Progress is logged to the console and to `netrecon.log`. Use `--quiet` for
-file-only logging.
+Progress is logged to the console and to `netsweep.log`. Use `--quiet` for
+file-only logging. On interactive runs (a TTY, `--format txt`) an ASCII
+banner is printed; it is suppressed when output is piped, with `--quiet`,
+`--no-banner`, `--format json`/`csv`, or when the `NO_COLOR` environment
+variable is set. Colour follows the same TTY/`NO_COLOR` rules.
 
 ## Output
 

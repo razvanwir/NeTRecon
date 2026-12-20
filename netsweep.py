@@ -24,24 +24,216 @@ from pathlib import Path
 import aiohttp
 from netaddr import IPNetwork
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Terminal presentation
+#
+# Everything here is cosmetic: it never changes scan results, output files
+# or exit codes. The banner and colour appear only on interactive runs, so
+# piped output, machine-readable formats and log files stay clean.
+# ---------------------------------------------------------------------------
 
-def configure_logging(quiet: bool = False) -> None:
+_ANSI_RESET = "\033[0m"
+_ANSI_BOLD_CYAN = "\033[1;36m"
+_ANSI_DIM = "\033[2m"
+_SYMBOL_COLORS = {"✓": "\033[32m", "✗": "\033[31m", "!": "\033[33m"}
+
+# status -> (unicode symbol, ASCII fallback)
+_STATUS_SYMBOLS = {
+    "open": ("✓", "+"),
+    "up": ("✓", "+"),
+    "ok": ("✓", "+"),
+    "found": ("✓", "+"),
+    "closed": ("✗", "x"),
+    "down": ("✗", "x"),
+    "error": ("✗", "x"),
+    "open|filtered": ("!", "!"),
+    "filtered": ("!", "!"),
+    "warning": ("!", "!"),
+}
+
+# Hand-drawn figlet-style wordmark; pure ASCII, no gradients, no emoji.
+_BANNER_ART = r"""
+ _  _     _   ___
+| \| |___| |_/ __|_ __ _____ ___ _ __
+| .` / -_)  _\__ \ V  V / -_) -_) '_ \
+|_|\_\___|\__|___/\_/\_/\___\___| .__/
+                                |_|
+""".strip("\n").splitlines()
+
+
+def _is_tty(stream) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    try:
+        return bool(isatty and isatty())
+    except (ValueError, OSError):
+        return False
+
+
+def use_color(stream=None, environ=None) -> bool:
+    """Colour only on a TTY, and never when NO_COLOR is set (any value)."""
+    if stream is None:
+        stream = sys.stdout
+    if environ is None:
+        environ = os.environ
+    return _is_tty(stream) and "NO_COLOR" not in environ
+
+
+def supports_unicode(stream=None) -> bool:
+    """True if the stream's encoding can carry ✓/✗/─."""
+    if stream is None:
+        stream = sys.stdout
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return True
+    try:
+        "✓✗─".encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
+
+
+def status_symbol(status: str, stream=None) -> str:
+    """✓/✗/! for a status, with an ASCII fallback (+/x/!)."""
+    unicode_symbol, ascii_symbol = _STATUS_SYMBOLS.get(
+        str(status).lower(), ("?", "?"))
+    return unicode_symbol if supports_unicode(stream) else ascii_symbol
+
+
+def separator(width: int = 60, stream=None) -> str:
+    """A box-drawing rule, falling back to hyphens on ASCII terminals."""
+    return ("─" if supports_unicode(stream) else "-") * width
+
+
+def should_show_banner(*, quiet: bool = False, fmt: str | None = None,
+                       no_banner: bool = False, stream=None,
+                       environ=None) -> bool:
+    """Banner only on interactive runs.
+
+    Suppressed when stdout is piped, with --quiet or --no-banner, for the
+    machine-readable --format json/csv, and when NO_COLOR is set.
+    """
+    if stream is None:
+        stream = sys.stdout
+    if environ is None:
+        environ = os.environ
+    if no_banner or quiet:
+        return False
+    if fmt in ("json", "csv"):
+        return False
+    if "NO_COLOR" in environ:
+        return False
+    return _is_tty(stream)
+
+
+def render_banner(color: bool = False, unicode_ok: bool = True) -> str:
+    """The wordmark plus a one-line tagline rule carrying the version."""
+    width = max(len(line) for line in _BANNER_ART)
+    rule = "─" if unicode_ok else "-"
+    left = f"{rule * 2} async network scanner "
+    right = f" v{__version__}"
+    fill = max(2, width - len(left) - len(right))
+    tagline = left + rule * fill + right
+    if not color:
+        return "\n".join([*_BANNER_ART, tagline])
+    art = [f"{_ANSI_BOLD_CYAN}{line}{_ANSI_RESET}" for line in _BANNER_ART]
+    return "\n".join([*art, f"{_ANSI_DIM}{tagline}{_ANSI_RESET}"])
+
+
+def enable_windows_ansi(platform: str | None = None) -> bool:
+    """Turn on VT escape processing on Windows consoles; no-op elsewhere."""
+    if (platform or sys.platform) != "win32":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        enabled = False
+        for handle_id in (-11, -12):  # stdout, stderr
+            handle = kernel32.GetStdHandle(handle_id)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                if kernel32.SetConsoleMode(handle, mode.value | 0x0004):
+                    enabled = True
+        return enabled
+    except Exception:
+        return False
+
+
+def maybe_print_banner(*, quiet: bool = False, fmt: str | None = None,
+                       no_banner: bool = False, stream=None,
+                       environ=None) -> bool:
+    """Print the banner if this run is interactive; return whether shown."""
+    if stream is None:
+        stream = sys.stdout
+    if not should_show_banner(quiet=quiet, fmt=fmt, no_banner=no_banner,
+                              stream=stream, environ=environ):
+        return False
+    color = use_color(stream, environ)
+    if color:
+        enable_windows_ansi()
+    print(render_banner(color=color,
+                        unicode_ok=supports_unicode(stream)), file=stream)
+    print(file=stream)
+    return True
+
+
+class _ColorFormatter(logging.Formatter):
+    """Plain log format, with status symbols coloured on the console only.
+
+    The file handler keeps the plain formatter, so netsweep.log never
+    contains escape codes; stripping them here yields the plain text.
+    """
+
+    def __init__(self, fmt: str, color: bool = False):
+        super().__init__(fmt)
+        self.color = color
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        if not self.color:
+            return text
+        for level, code in (("WARNING", "\033[33m"), ("ERROR", "\033[31m")):
+            marker = f" - {level} - "
+            if marker in text:
+                text = text.replace(
+                    marker, f" - {code}{level}{_ANSI_RESET} - ", 1)
+                break
+        for symbol, code in _SYMBOL_COLORS.items():
+            marker = f" {symbol} "
+            if marker in text:
+                text = text.replace(
+                    marker, f" {code}{symbol}{_ANSI_RESET} ", 1)
+        return text
+
+
+def configure_logging(quiet: bool = False, stream=None,
+                      environ=None) -> None:
     """Log to a file, and to the console unless --quiet is given."""
+    log_format = '%(asctime)s - %(levelname)s - %(message)s'
     handlers: list[logging.Handler] = []
     try:
-        handlers.append(logging.FileHandler('netsweep.log'))
+        file_handler = logging.FileHandler('netsweep.log', encoding='utf-8')
+        file_handler.setFormatter(logging.Formatter(log_format))
+        handlers.append(file_handler)
     except OSError:
         # A read-only working directory should not stop the scan.
         pass
     if not quiet:
-        handlers.append(logging.StreamHandler())
+        console_stream = sys.stderr if stream is None else stream
+        color = use_color(console_stream, environ)
+        if color:
+            enable_windows_ansi()
+        console_handler = logging.StreamHandler(console_stream)
+        console_handler.setFormatter(_ColorFormatter(log_format, color=color))
+        handlers.append(console_handler)
     logging.basicConfig(
         level=logging.INFO,
-        format='%(asctime)s - %(levelname)s - %(message)s',
+        format=log_format,
         handlers=handlers,
         force=True,
     )
@@ -522,7 +714,8 @@ async def dns_enum(domain: str, wordlist: str = None,
                 return None
         if wildcard_ip is not None and ip == wildcard_ip:
             return None
-        logger.info(f"  Found: {host} -> {ip}")
+        logger.info(
+            f"  {status_symbol('found', sys.stderr)} {host} -> {ip}")
         return {"subdomain": host, "ip": ip}
 
     results = await asyncio.gather(*(resolve(sub) for sub in subdomains))
@@ -678,13 +871,17 @@ def save_results(results: dict, output_file: str = "scan_results.json",
 
 async def auto_scan(target: str, concurrency: int = 100) -> dict:
     """Auto-detect open ports and run appropriate enumeration."""
-    logger.info(f"🎯 Auto-scanning {target}...")
+    logger.info(f"Auto-scanning {target}...")
 
     # Phase 1: Quick port scan (top 100)
     quick_ports = COMMON_PORTS['top100']
     open_ports = await scan_ports(target, quick_ports, concurrency)
 
-    logger.info(f"Found {len(open_ports)} open port(s): {[p['port'] for p in open_ports]}")
+    symbol = status_symbol('open' if open_ports else 'warning', sys.stderr)
+    logger.info(f"  {symbol} Found {len(open_ports)} open port(s): "
+                f"{[p['port'] for p in open_ports]}")
+    if open_ports:
+        logger.info(separator(stream=sys.stderr))
 
     findings = []
 
@@ -695,7 +892,8 @@ async def auto_scan(target: str, concurrency: int = 100) -> dict:
         # not just from the port number.
         banner = await grab_banner(target, port)
         service = await detect_service(target, port, banner)
-        logger.info(f"  📡 Port {port}: {service}")
+        logger.info(f"  {status_symbol('open', sys.stderr)} {port:>5}/tcp "
+                    f"{'open':<13} {service}")
 
         port_result = {"port": port, "service": service}
         if banner:
@@ -737,10 +935,10 @@ async def auto_scan(target: str, concurrency: int = 100) -> dict:
     }
 
 
-async def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='netsweep',
-        description='⚡ Fast async network scanner for pentesters & bug bounty hunters'
+        description='Fast async network scanner for pentesters & bug bounty hunters'
     )
     parser.add_argument('-t', '--target', help='Target IP, domain, or network (CIDR)')
     parser.add_argument('-p', '--ports', type=parse_ports,
@@ -760,6 +958,9 @@ async def main():
     parser.add_argument('--wordlist', help='Wordlist for DNS subdomain brute-force')
     parser.add_argument('--quiet', action='store_true',
                         help='Log to netsweep.log only, nothing on the console')
+    parser.add_argument('--no-banner', action='store_true',
+                        help='Do not print the ASCII banner on interactive '
+                             'runs (unrelated to --banner banner grabbing)')
     parser.add_argument('--max-hosts', type=int, default=4096,
                         help='Refuse network scans larger than this many addresses')
     parser.add_argument('--udp', action='store_true',
@@ -770,7 +971,11 @@ async def main():
     parser.add_argument('-A', '--aggressive', action='store_true',
                         help='Aggressive: banner grab + version detection '
                              '+ SSL info + web tech, like nmap -A')
+    return parser
 
+
+async def main():
+    parser = build_parser()
     args = parser.parse_args()
     if not 0.1 <= args.timeout <= 60:
         parser.error("--timeout must be between 0.1 and 60 seconds")
@@ -795,6 +1000,8 @@ async def main():
             targets = [validate_target(t, args.scan_type) for t in targets]
         except ValueError as e:
             parser.error(str(e))
+        maybe_print_banner(quiet=args.quiet, fmt=args.format,
+                           no_banner=args.no_banner)
         all_results = []
         for target in targets:
             args.target = target
@@ -823,7 +1030,11 @@ async def main():
         args.target = validate_target(args.target, args.scan_type)
     except ValueError as e:
         parser.error(str(e))
+    if args.scan_type == 'network' and args.max_hosts < 1:
+        parser.error("--max-hosts must be at least 1")
 
+    maybe_print_banner(quiet=args.quiet, fmt=args.format,
+                       no_banner=args.no_banner)
     results = await run_scan(args, parser)
     save_results(results, args.output, args.format)
 
@@ -849,7 +1060,8 @@ async def run_scan(args, parser) -> dict:
         if not ports:
             ports = COMMON_PORTS['top100']
 
-        logger.info(f"Scanning ports {ports[:10]}... on {args.target}")
+        logger.info(f"Scanning {args.target} ({len(ports)} "
+                    f"{'UDP' if args.udp else 'TCP'} port(s))...")
         if args.udp:
             open_ports = await scan_udp_ports(
                 args.target, ports, args.concurrency, args.timeout
@@ -893,6 +1105,8 @@ async def run_scan(args, parser) -> dict:
 
         results["findings"] = list(await asyncio.gather(
             *(enrich(p) for p in open_ports)))
+        if results["findings"]:
+            logger.info(separator(stream=sys.stderr))
         for result in results["findings"]:
             extra = ""
             if result.get("version"):
@@ -900,13 +1114,20 @@ async def run_scan(args, parser) -> dict:
             web = result.get("web") or {}
             if web.get("title"):
                 extra += f" - {web['title']}"
+            protocol = result.get("protocol", "tcp")
             logger.info(
-                f"  Port {result['port']}: {result['status']} "
-                f"({result['service']}){extra}")
+                f"  {status_symbol(result['status'], sys.stderr)} "
+                f"{result['port']:>5}/{protocol:<3} "
+                f"{result['status']:<13} {result['service']}{extra}")
             if result.get("note"):
                 logger.warning(f"    ! {result['note']}")
+        if results["findings"]:
+            logger.info(separator(stream=sys.stderr))
 
-        logger.info(f"Scan complete. Found {len(open_ports)} open port(s).")
+        symbol = status_symbol('open' if open_ports else 'warning',
+                               sys.stderr)
+        logger.info(f"  {symbol} Scan complete. "
+                    f"Found {len(open_ports)} open port(s).")
 
     # Network discovery
     elif args.scan_type == 'network':
@@ -917,25 +1138,36 @@ async def run_scan(args, parser) -> dict:
                 args.target, args.concurrency, args.max_hosts
             )
         except ValueError as e:
-            logger.error(str(e))
+            logger.error(f"  {status_symbol('error', sys.stderr)} {e}")
             sys.exit(1)
         results["findings"] = devices
+        if devices:
+            logger.info(separator(stream=sys.stderr))
         for device in devices:
-            logger.info(f"  {device['ip']} - {device.get('hostname', 'N/A')}")
+            logger.info(
+                f"  {status_symbol('up', sys.stderr)} {device['ip']:<15} "
+                f"{device.get('hostname', 'N/A')}")
+        if devices:
+            logger.info(separator(stream=sys.stderr))
+        symbol = status_symbol('up' if devices else 'warning', sys.stderr)
+        logger.info(f"  {symbol} Network discovery complete. "
+                    f"Found {len(devices)} device(s).")
 
     # NBT scan
     elif args.scan_type == 'nbt':
         nbt_results = await nbt_scan(args.target)
         results["findings"] = nbt_results
         for r in nbt_results:
-            logger.info(f"  {r.get('line', 'N/A')}")
+            logger.info(f"  {status_symbol('found', sys.stderr)} "
+                        f"{r.get('line', 'N/A')}")
 
     # SMB enum
     elif args.scan_type == 'smb':
         smb_results = await smb_enum(args.target)
         results["findings"] = smb_results
         for r in smb_results:
-            logger.info(f"  {r.get('share', 'N/A')}")
+            logger.info(f"  {status_symbol('found', sys.stderr)} "
+                        f"{r.get('share', 'N/A')}")
 
     # DNS enum
     elif args.scan_type == 'dns':
@@ -944,10 +1176,13 @@ async def run_scan(args, parser) -> dict:
                 args.target, args.wordlist, args.concurrency
             )
         except FileNotFoundError as e:
-            logger.error(str(e))
+            logger.error(f"  {status_symbol('error', sys.stderr)} {e}")
             sys.exit(1)
         results["findings"] = dns_results
-        logger.info(f"DNS enum complete. Found {len(dns_results)} subdomain(s).")
+        symbol = status_symbol('found' if dns_results else 'warning',
+                               sys.stderr)
+        logger.info(f"  {symbol} DNS enum complete. "
+                    f"Found {len(dns_results)} subdomain(s).")
 
     return results
 

@@ -6,6 +6,9 @@ no external network access is needed.
 
 import argparse
 import asyncio
+import io
+import logging
+import re
 import shutil
 import ssl
 import subprocess
@@ -443,6 +446,118 @@ class ReadTargetsFileTests(unittest.TestCase):
                              ["127.0.0.1", "example.com"])
         finally:
             os.unlink(path)
+
+
+class _FakeTty(io.StringIO):
+    encoding = "utf-8"
+
+    def isatty(self):
+        return True
+
+
+class _AsciiTty(_FakeTty):
+    encoding = "ascii"
+
+
+class BannerTests(unittest.TestCase):
+    def test_shown_on_interactive_txt_run(self):
+        stream = _FakeTty()
+        shown = netsweep.maybe_print_banner(
+            fmt="txt", stream=stream, environ={})
+        self.assertTrue(shown)
+        out = stream.getvalue()
+        self.assertIn(f"v{netsweep.__version__}", out)
+        self.assertIn("async network scanner", out)
+
+    def test_suppressed_when_piped(self):
+        stream = io.StringIO()  # isatty() is False
+        self.assertFalse(netsweep.should_show_banner(
+            fmt="txt", stream=stream, environ={}))
+        self.assertFalse(netsweep.maybe_print_banner(
+            fmt="txt", stream=stream, environ={}))
+        self.assertEqual(stream.getvalue(), "")
+
+    def test_suppressed_by_quiet_json_csv_no_color_and_no_banner(self):
+        cases = [
+            {"quiet": True},
+            {"fmt": "json"},
+            {"fmt": "csv"},
+            {"environ": {"NO_COLOR": "1"}},
+            {"environ": {"NO_COLOR": ""}},  # presence alone counts
+            {"no_banner": True},
+        ]
+        for overrides in cases:
+            kwargs = {"fmt": "txt", "environ": {}}
+            kwargs.update(overrides)
+            with self.subTest(**overrides):
+                stream = _FakeTty()
+                self.assertFalse(netsweep.should_show_banner(
+                    stream=stream, **kwargs))
+                self.assertFalse(netsweep.maybe_print_banner(
+                    stream=stream, **kwargs))
+                self.assertEqual(stream.getvalue(), "")
+
+    def test_banner_art_shape_and_ascii_fallback(self):
+        plain = netsweep.render_banner(unicode_ok=False)
+        lines = plain.splitlines()
+        self.assertEqual(len(lines), 6)  # 5 art lines + tagline rule
+        self.assertTrue(plain.isascii())
+        self.assertNotIn("\033[", plain)
+        unicode_banner = netsweep.render_banner(unicode_ok=True)
+        self.assertIn("─", unicode_banner.splitlines()[-1])
+
+    def test_banner_colour_is_opt_in_and_strippable(self):
+        coloured = netsweep.render_banner(color=True, unicode_ok=False)
+        self.assertIn("\033[1;36m", coloured)
+        stripped = re.sub(r"\033\[[0-9;]*m", "", coloured)
+        self.assertEqual(stripped,
+                         netsweep.render_banner(unicode_ok=False))
+
+    def test_no_banner_flag_is_distinct_from_banner_grabbing(self):
+        parser = netsweep.build_parser()
+        args = parser.parse_args(["-t", "127.0.0.1"])
+        self.assertFalse(args.no_banner)
+        self.assertFalse(args.banner)
+        args = parser.parse_args(
+            ["-t", "127.0.0.1", "--banner", "--no-banner"])
+        self.assertTrue(args.banner)
+        self.assertTrue(args.no_banner)
+
+
+class PresentationTests(unittest.TestCase):
+    def test_use_color_requires_tty_and_no_no_color(self):
+        self.assertTrue(netsweep.use_color(_FakeTty(), {}))
+        self.assertFalse(netsweep.use_color(io.StringIO(), {}))
+        self.assertFalse(netsweep.use_color(_FakeTty(), {"NO_COLOR": ""}))
+
+    def test_status_symbols_and_ascii_fallback(self):
+        self.assertEqual(netsweep.status_symbol("open", _FakeTty()), "✓")
+        self.assertEqual(netsweep.status_symbol("closed", _FakeTty()), "✗")
+        self.assertEqual(
+            netsweep.status_symbol("open|filtered", _FakeTty()), "!")
+        self.assertEqual(netsweep.status_symbol("open", _AsciiTty()), "+")
+        self.assertEqual(netsweep.status_symbol("error", _AsciiTty()), "x")
+        self.assertEqual(
+            netsweep.status_symbol("warning", _AsciiTty()), "!")
+
+    def test_separator_fallback(self):
+        self.assertEqual(netsweep.separator(5, _FakeTty()), "─" * 5)
+        self.assertEqual(netsweep.separator(5, _AsciiTty()), "-" * 5)
+
+    def test_colour_formatter_only_adds_escapes(self):
+        fmt = "%(levelname)s - %(message)s"
+        record = logging.LogRecord(
+            "netsweep", logging.WARNING, __file__, 1,
+            "  ! Telnet is unencrypted", (), None)
+        plain = netsweep._ColorFormatter(fmt, color=False).format(record)
+        coloured = netsweep._ColorFormatter(fmt, color=True).format(record)
+        self.assertNotIn("\033[", plain)
+        self.assertIn("\033[", coloured)
+        self.assertEqual(re.sub(r"\033\[[0-9;]*m", "", coloured), plain)
+
+    def test_windows_ansi_is_noop_off_windows(self):
+        self.assertFalse(netsweep.enable_windows_ansi("linux"))
+        self.assertFalse(netsweep.enable_windows_ansi("darwin"))
 
 
 if __name__ == "__main__":
