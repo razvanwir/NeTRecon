@@ -24,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from netaddr import IPNetwork
 
-__version__ = "1.3.3"
+__version__ = "1.3.4"
 
 logger = logging.getLogger(__name__)
 
@@ -273,14 +273,33 @@ HTTP_PORTS = {80, 8000, 8001, 8008, 8009, 8080, 8081, 2082, 2086, 2095}
 HTTPS_PORTS = {443, 8443, 2083, 2087, 2096}
 
 
-def parse_ports(value: str) -> list[int]:
-    """Parse a preset name or comma-separated port list, validating range."""
+def _parse_port_list(value: str, *, allow_presets: bool,
+                     option: str | None = None) -> list[int]:
+    """Shared parser for -p/--ports and --exclude-ports.
+
+    When ``option`` is set (the --exclude-ports path), empty segments
+    and preset names are rejected instead of being silently
+    skipped/accepted, so a typo cannot quietly turn into
+    "exclude nothing", and examples show the exclusion syntax.
+    """
+    example = "22,80-90" if option else "22,80,443, 1-1024 or top20/top100/top1000"
     if value in COMMON_PORTS:
-        return list(COMMON_PORTS[value])
+        if allow_presets:
+            return list(COMMON_PORTS[value])
+        raise argparse.ArgumentTypeError(
+            f"presets ({value}) are not accepted here; "
+            f"list ports/ranges instead, e.g. {example}"
+        )
     ports: list[int] = []
+    seen: set[int] = set()
     for part in value.split(','):
         part = part.strip()
         if not part:
+            if option:
+                raise argparse.ArgumentTypeError(
+                    f"empty entry in {value!r}; "
+                    f"use e.g. {example}"
+                )
             continue
         # Accept ranges like 1-1024 alongside single ports: 22,80,8000-8010
         if '-' in part:
@@ -289,15 +308,16 @@ def parse_ports(value: str) -> list[int]:
                 start, end = int(bounds[0]), int(bounds[1])
             except ValueError:
                 raise argparse.ArgumentTypeError(
-                    f"Invalid port range {part!r}. Use e.g. 1-1024"
+                    f"invalid port range {part!r}. "
+                    f"Use e.g. {example}"
                 )
             if not (1 <= start <= 65535 and 1 <= end <= 65535):
                 raise argparse.ArgumentTypeError(
-                    f"Port range out of range (1-65535): {part}"
+                    f"port range out of range (1-65535): {part}"
                 )
             if start > end:
                 raise argparse.ArgumentTypeError(
-                    f"Port range start is after its end: {part}"
+                    f"port range start is after its end: {part}"
                 )
             candidates = range(start, end + 1)
         else:
@@ -305,19 +325,55 @@ def parse_ports(value: str) -> list[int]:
                 candidates = [int(part)]
             except ValueError:
                 raise argparse.ArgumentTypeError(
-                    f"Invalid port {part!r}. Use e.g. 22,80,443, "
-                    "1-1024 or top20/top100/top1000"
+                    f"invalid port {part!r}. Use e.g. {example}"
                 )
             if not 1 <= candidates[0] <= 65535:
                 raise argparse.ArgumentTypeError(
-                    f"Port out of range (1-65535): {candidates[0]}"
+                    f"port out of range (1-65535): {candidates[0]}"
                 )
         for port in candidates:
-            if port not in ports:
+            if port not in seen:
+                seen.add(port)
                 ports.append(port)
     if not ports:
-        raise argparse.ArgumentTypeError("No ports given")
+        raise argparse.ArgumentTypeError(
+            f"no ports given; use e.g. {example}"
+        )
     return ports
+
+
+def parse_ports(value: str) -> list[int]:
+    """Parse a preset name or comma-separated port list, validating range."""
+    return _parse_port_list(value, allow_presets=True)
+
+
+def parse_exclude_ports(value: str) -> list[int]:
+    """Parse --exclude-ports: ports/ranges to skip, e.g. 22,80-90.
+
+    Presets are not accepted here; name the ports to skip explicitly.
+    """
+    return _parse_port_list(
+        value, allow_presets=False, option="--exclude-ports")
+
+
+def apply_exclude_ports(ports: list[int],
+                        excluded: list[int] | None) -> list[int]:
+    """Return ``ports`` minus ``excluded``, preserving order.
+
+    Excluding a port that is not in the list is a no-op. Raises
+    ValueError if the exclusion would leave nothing to scan, so the
+    user gets a clear error instead of an empty, "successful" scan.
+    """
+    if not excluded:
+        return list(ports)
+    excluded_set = set(excluded)
+    remaining = [port for port in ports if port not in excluded_set]
+    if not remaining:
+        raise ValueError(
+            "--exclude-ports removes every port to scan; "
+            "exclude fewer ports or add more with -p"
+        )
+    return remaining
 
 
 def positive_int(value: str) -> int:
@@ -869,12 +925,22 @@ def save_results(results: dict, output_file: str = "scan_results.json",
     logger.info(f"Results saved to {output_path}")
 
 
-async def auto_scan(target: str, concurrency: int = 100) -> dict:
-    """Auto-detect open ports and run appropriate enumeration."""
+async def auto_scan(target: str, concurrency: int = 100,
+                    exclude_ports: list[int] | None = None) -> dict:
+    """Auto-detect open ports and run appropriate enumeration.
+
+    ``exclude_ports`` (--exclude-ports) is subtracted from the top100
+    quick scan; excluding all of it raises ValueError.
+    """
     logger.info(f"Auto-scanning {target}...")
 
-    # Phase 1: Quick port scan (top 100)
-    quick_ports = COMMON_PORTS['top100']
+    # Phase 1: Quick port scan (top 100, minus any --exclude-ports)
+    quick_ports = apply_exclude_ports(
+        COMMON_PORTS['top100'], exclude_ports)
+    if exclude_ports:
+        logger.info(
+            f"Excluding {len(COMMON_PORTS['top100']) - len(quick_ports)} "
+            f"of {len(COMMON_PORTS['top100'])} port(s) via --exclude-ports")
     open_ports = await scan_ports(target, quick_ports, concurrency)
 
     symbol = status_symbol('open' if open_ports else 'warning', sys.stderr)
@@ -943,6 +1009,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('-t', '--target', help='Target IP, domain, or network (CIDR)')
     parser.add_argument('-p', '--ports', type=parse_ports,
                         help='Comma-separated ports or preset (top20/top100/top1000)')
+    parser.add_argument('--exclude-ports', type=parse_exclude_ports,
+                        default=None, metavar='PORTS',
+                        help='Ports/ranges to skip, e.g. 22,80-90; applies '
+                             'to -p, presets and the default top100 '
+                             '(port and auto scans)')
     parser.add_argument('--scan-type', choices=['port', 'network', 'nbt', 'smb', 'dns', 'auto'], default=None, help='Scan type (default: auto-detect CIDR as network, else port)')
     parser.add_argument('-c', '--concurrency', type=positive_int, default=100, help='Max concurrent connections (1-1000)')
     parser.add_argument('-o', '--output', default=None,
@@ -974,6 +1045,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_exclude_ports(args, parser) -> None:
+    """Fail early (before any scanning) on a useless --exclude-ports.
+
+    The flag only makes sense for port/auto scans, and it must not
+    exclude every port that would be scanned (from -p, a preset, or
+    the default/auto top100).
+    """
+    excluded = getattr(args, 'exclude_ports', None)
+    if not excluded:
+        return
+    if args.scan_type not in ('port', 'auto'):
+        parser.error("--exclude-ports works with port and auto scans")
+    if args.scan_type == 'auto' or not args.ports:
+        base_ports = COMMON_PORTS['top100']
+    else:
+        base_ports = args.ports
+    try:
+        apply_exclude_ports(base_ports, excluded)
+    except ValueError as e:
+        parser.error(str(e))
+
+
 async def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -988,6 +1081,8 @@ async def main():
         args.ssl_info = True
 
     if args.target_file:
+        if args.scan_type is None:
+            args.scan_type = 'port'
         if args.scan_type not in ('port', 'auto'):
             parser.error("--target-file works with port and auto scans")
         try:
@@ -1000,6 +1095,7 @@ async def main():
             targets = [validate_target(t, args.scan_type) for t in targets]
         except ValueError as e:
             parser.error(str(e))
+        _check_exclude_ports(args, parser)
         maybe_print_banner(quiet=args.quiet, fmt=args.format,
                            no_banner=args.no_banner)
         all_results = []
@@ -1032,6 +1128,7 @@ async def main():
         parser.error(str(e))
     if args.scan_type == 'network' and args.max_hosts < 1:
         parser.error("--max-hosts must be at least 1")
+    _check_exclude_ports(args, parser)
 
     maybe_print_banner(quiet=args.quiet, fmt=args.format,
                        no_banner=args.no_banner)
@@ -1049,9 +1146,17 @@ async def run_scan(args, parser) -> dict:
         "findings": []
     }
 
+    excluded = getattr(args, 'exclude_ports', None)
+    if excluded and args.scan_type not in ('port', 'auto'):
+        parser.error("--exclude-ports works with port and auto scans")
+
     # Auto mode
     if args.scan_type == 'auto':
-        return await auto_scan(args.target, args.concurrency)
+        try:
+            return await auto_scan(args.target, args.concurrency,
+                                   exclude_ports=excluded)
+        except ValueError as e:
+            parser.error(str(e))
 
     ports = args.ports or []
 
@@ -1059,6 +1164,15 @@ async def run_scan(args, parser) -> dict:
     if args.scan_type == 'port':
         if not ports:
             ports = COMMON_PORTS['top100']
+        if excluded:
+            try:
+                remaining = apply_exclude_ports(ports, excluded)
+            except ValueError as e:
+                parser.error(str(e))
+            logger.info(
+                f"Excluding {len(ports) - len(remaining)} of "
+                f"{len(ports)} port(s) via --exclude-ports")
+            ports = remaining
 
         logger.info(f"Scanning {args.target} ({len(ports)} "
                     f"{'UDP' if args.udp else 'TCP'} port(s))...")

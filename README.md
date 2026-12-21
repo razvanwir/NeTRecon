@@ -24,6 +24,7 @@ Async port scanning, service detection, network discovery, banner grabbing, SSL 
 - **SSL Info** — Get cert details, ciphers, expiration
 - **DNS Enum** — Subdomain brute-force with custom wordlist
 - **Port Presets** — `top20`, `top100`, `top1000` port lists
+- **Port Exclusion** — `--exclude-ports 22,80-90` skips ports/ranges from `-p`, presets or the default scan
 
 ## Installation
 
@@ -53,6 +54,17 @@ dependencies with `pip install -r requirements.txt`, then run
 
 ```bash
 python netsweep.py -t <TARGET> -p 22,80,443,3389
+```
+
+### Excluding Ports
+
+Skip specific ports or ranges with `--exclude-ports`. It subtracts from
+whatever would be scanned: an explicit `-p` list/range, a preset, or the
+default `top100` (also in auto mode). Excluding every port is an error.
+
+```bash
+python netsweep.py -t lab.example -p top100 --exclude-ports 22,80-90
+python netsweep.py -t lab.example --exclude-ports 23,1723
 ```
 
 ### Auto Mode
@@ -103,6 +115,7 @@ python netsweep.py -t <DOMAIN> --scan-type dns --wordlist wordlist.txt
 |------|-------------|---------|
 | `-t, --target` | Target IP, domain, or network (CIDR) | (required) |
 | `-p, --ports` | Ports (22,80,443, ranges like 1-1024, or top20/top100/top1000) | `top100` |
+| `--exclude-ports` | Ports/ranges to skip (e.g. `22,80-90`); applies to `-p`, presets and the default `top100`, port/auto scans only | — |
 | `--scan-type` | `port`, `network`, `nbt`, `smb`, `dns`, `auto` | `port` |
 | `-c, --concurrency` | Max concurrent connections (1-1000) | `100` |
 | `-o, --output` | Output JSON file | `scan_results.json` |

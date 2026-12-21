@@ -6,15 +6,18 @@ no external network access is needed.
 
 import argparse
 import asyncio
+import contextlib
 import io
 import logging
 import re
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import netsweep
 
@@ -360,6 +363,211 @@ class PortRangeTests(unittest.TestCase):
             netsweep.parse_ports("65530-70000")
 
 
+class ExcludePortsTests(unittest.TestCase):
+    def test_parse_single_range_and_mixed(self):
+        self.assertEqual(netsweep.parse_exclude_ports("22"), [22])
+        self.assertEqual(netsweep.parse_exclude_ports("80-90"),
+                         list(range(80, 91)))
+        self.assertEqual(netsweep.parse_exclude_ports("22,80-90"),
+                         [22] + list(range(80, 91)))
+
+    def test_parse_dedupes_and_trims_spaces(self):
+        self.assertEqual(
+            netsweep.parse_exclude_ports("22, 80-82, 81,22"),
+            [22, 80, 81, 82])
+
+    def test_parse_rejects_garbage_and_presets(self):
+        for value in ("abc", "22,http", "top20", "top100", "top1000"):
+            with self.assertRaises(
+                    argparse.ArgumentTypeError) as ctx:
+                netsweep.parse_exclude_ports(value)
+            self.assertIn("22,80-90", str(ctx.exception), value)
+
+    def test_parse_rejects_empty_and_empty_segments(self):
+        for value in ("", " ", "22,,80", ",22", "22,"):
+            with self.assertRaises(
+                    argparse.ArgumentTypeError) as ctx:
+                netsweep.parse_exclude_ports(value)
+            self.assertIn("22,80-90", str(ctx.exception), value)
+
+    def test_parse_rejects_out_of_range_and_reversed(self):
+        for value in ("0", "65536", "22,70000", "90-80", "65530-70000",
+                      "0-10"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                netsweep.parse_exclude_ports(value)
+
+    def test_apply_removes_and_preserves_order(self):
+        self.assertEqual(
+            netsweep.apply_exclude_ports(
+                [443, 22, 80, 81, 82, 3389],
+                netsweep.parse_exclude_ports("22,80-82")),
+            [443, 3389])
+
+    def test_apply_noop_for_absent_ports_and_none(self):
+        ports = [22, 80, 443]
+        self.assertEqual(netsweep.apply_exclude_ports(ports, [9999]), ports)
+        self.assertEqual(netsweep.apply_exclude_ports(ports, None), ports)
+        self.assertEqual(netsweep.apply_exclude_ports(ports, []), ports)
+        # The input list is never mutated.
+        self.assertEqual(ports, [22, 80, 443])
+
+    def test_apply_empty_result_is_a_clear_error(self):
+        with self.assertRaises(ValueError) as ctx:
+            netsweep.apply_exclude_ports(
+                [22, 80], netsweep.parse_exclude_ports("22,80-90"))
+        self.assertIn("--exclude-ports removes every port",
+                      str(ctx.exception))
+
+    def test_parser_default_and_value(self):
+        parser = netsweep.build_parser()
+        args = parser.parse_args(["-t", "127.0.0.1"])
+        self.assertIsNone(args.exclude_ports)
+        args = parser.parse_args(
+            ["-t", "127.0.0.1", "--exclude-ports", "22,80-90"])
+        self.assertEqual(args.exclude_ports, [22] + list(range(80, 91)))
+
+    def test_parser_rejects_invalid_value(self):
+        parser = netsweep.build_parser()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit):
+                parser.parse_args(
+                    ["-t", "127.0.0.1", "--exclude-ports", "top100"])
+        self.assertIn("--exclude-ports", stderr.getvalue())
+
+
+class ExcludePortsScanTests(unittest.IsolatedAsyncioTestCase):
+    """--exclude-ports wired into run_scan/auto_scan; no external scans."""
+
+    def _args(self, argv):
+        args = netsweep.build_parser().parse_args(argv)
+        if args.scan_type is None:
+            args.scan_type = "port"
+        return args
+
+    async def _run_capturing_ports(self, args, scan_name="scan_ports"):
+        from unittest import mock
+
+        captured = {}
+
+        async def fake_scan(target, ports, concurrency=100, timeout=2.0):
+            captured["target"] = target
+            captured["ports"] = list(ports)
+            return []
+
+        with mock.patch.object(netsweep, scan_name, side_effect=fake_scan):
+            results = await netsweep.run_scan(args, netsweep.build_parser())
+        return captured, results
+
+    async def test_port_scan_with_explicit_ports(self):
+        args = self._args(["-t", "127.0.0.1", "-p", "22,80-82,443",
+                           "--exclude-ports", "80-81"])
+        captured, _ = await self._run_capturing_ports(args)
+        self.assertEqual(captured["ports"], [22, 82, 443])
+
+    async def test_port_scan_with_preset(self):
+        args = self._args(["-t", "127.0.0.1", "-p", "top20",
+                           "--exclude-ports", "80,443"])
+        captured, _ = await self._run_capturing_ports(args)
+        self.assertEqual(len(captured["ports"]), 18)
+        self.assertNotIn(80, captured["ports"])
+        self.assertNotIn(443, captured["ports"])
+        self.assertIn(22, captured["ports"])
+
+    async def test_port_scan_default_top100(self):
+        args = self._args(["-t", "127.0.0.1", "--exclude-ports", "22,23"])
+        captured, _ = await self._run_capturing_ports(args)
+        self.assertEqual(len(captured["ports"]), 98)
+        self.assertNotIn(22, captured["ports"])
+        self.assertNotIn(23, captured["ports"])
+        self.assertIn(80, captured["ports"])
+
+    async def test_udp_scan_also_excludes(self):
+        args = self._args(["-t", "127.0.0.1", "--udp", "-p", "53,123,161",
+                           "--exclude-ports", "123"])
+        captured, _ = await self._run_capturing_ports(
+            args, scan_name="scan_udp_ports")
+        self.assertEqual(captured["ports"], [53, 161])
+
+    async def test_excluding_everything_errors_before_scanning(self):
+        from unittest import mock
+
+        args = self._args(["-t", "127.0.0.1", "-p", "22,80",
+                           "--exclude-ports", "22,80-90"])
+        stderr = io.StringIO()
+        with mock.patch.object(
+                netsweep, "scan_ports",
+                new=mock.AsyncMock(return_value=[])) as scan:
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    await netsweep.run_scan(args, netsweep.build_parser())
+        scan.assert_not_called()
+        self.assertIn("--exclude-ports removes every port",
+                      stderr.getvalue())
+
+    async def test_auto_scan_excludes_from_top100(self):
+        args = self._args(["-t", "127.0.0.1", "--scan-type", "auto",
+                           "--exclude-ports", "22,80"])
+        captured, results = await self._run_capturing_ports(args)
+        self.assertEqual(len(captured["ports"]), 98)
+        self.assertNotIn(22, captured["ports"])
+        self.assertNotIn(80, captured["ports"])
+        self.assertEqual(results["scan_type"], "auto")
+        self.assertEqual(results["findings"], [])
+
+    async def test_auto_excluding_everything_errors(self):
+        from unittest import mock
+
+        args = self._args(["-t", "127.0.0.1", "--scan-type", "auto",
+                           "--exclude-ports", "1-65535"])
+        stderr = io.StringIO()
+        with mock.patch.object(
+                netsweep, "scan_ports",
+                new=mock.AsyncMock(return_value=[])) as scan:
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    await netsweep.run_scan(args, netsweep.build_parser())
+        scan.assert_not_called()
+        self.assertIn("--exclude-ports removes every port",
+                      stderr.getvalue())
+
+    async def test_exclude_rejected_for_non_port_scan_types(self):
+        from unittest import mock
+
+        args = self._args(["-t", "example.com", "--scan-type", "dns",
+                           "--exclude-ports", "53"])
+        stderr = io.StringIO()
+        with mock.patch.object(
+                netsweep, "dns_enum",
+                new=mock.AsyncMock(return_value=[])) as dns_enum:
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    await netsweep.run_scan(args, netsweep.build_parser())
+        dns_enum.assert_not_called()
+        self.assertIn("--exclude-ports works with port and auto scans",
+                      stderr.getvalue())
+
+    async def test_excluded_open_port_is_not_reported_localhost(self):
+        async def handler(reader, writer):
+            writer.close()
+
+        server1, port1 = await _start_server(handler)
+        server2, port2 = await _start_server(handler)
+        try:
+            args = self._args([
+                "-t", "127.0.0.1", "-p", f"{port1},{port2}",
+                "--exclude-ports", str(port2)])
+            results = await netsweep.run_scan(
+                args, netsweep.build_parser())
+            self.assertEqual(
+                [f["port"] for f in results["findings"]], [port1])
+        finally:
+            server1.close()
+            server2.close()
+            await server1.wait_closed()
+            await server2.wait_closed()
+
+
 class FormatResultsTests(unittest.TestCase):
     RESULTS = {
         "target": "127.0.0.1",
@@ -398,6 +606,14 @@ class FormatResultsTests(unittest.TestCase):
 class VersionTests(unittest.TestCase):
     def test_version_is_set(self):
         self.assertRegex(netsweep.__version__, r"^\d+\.\d+\.\d+$")
+
+    def test_pyproject_version_matches_code(self):
+        import tomllib
+
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        with open(pyproject, "rb") as f:
+            data = tomllib.load(f)
+        self.assertEqual(data["project"]["version"], netsweep.__version__)
 
 
 class ExtractVersionTests(unittest.TestCase):
@@ -444,6 +660,33 @@ class ReadTargetsFileTests(unittest.TestCase):
         try:
             self.assertEqual(netsweep.read_targets_file(path),
                              ["127.0.0.1", "example.com"])
+        finally:
+            os.unlink(path)
+
+    def test_target_file_defaults_to_port_scan(self):
+        # Regression: `-iL targets.txt -p 22,80` without --scan-type
+        # used to error out instead of defaulting to a port scan.
+        import os
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("127.0.0.1\n")
+            path = f.name
+        seen = []
+
+        async def fake_run_scan(args, parser):
+            seen.append(args.scan_type)
+            return {"target": args.target, "findings": []}
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "out.json")
+                argv = ["netsweep.py", "-iL", path, "-p", "22,80",
+                        "-o", out, "--no-banner", "--quiet"]
+                with mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(netsweep, "run_scan",
+                                          fake_run_scan):
+                    asyncio.run(netsweep.main())
+                self.assertTrue(os.path.exists(out))
+            self.assertEqual(seen, ["port"])
         finally:
             os.unlink(path)
 
