@@ -1,29 +1,29 @@
-# NetSweep 🕵️
+<p align="center"><img src="docs/banner.svg" alt="NetSweep" width="100%"></p>
 
-> Fast async network scanner for pentesters & bug bounty hunters.
+# NetSweep
+
+> Fast async network scanner — port scanning, service detection, banner grabbing, SSL analysis and DNS enumeration.
+
+![stack](https://img.shields.io/badge/python-3.12%2B-0a0f0d?style=flat-square&logo=python&logoColor=3dff73) ![license](https://img.shields.io/badge/license-MIT-0a0f0d?style=flat-square) ![tests](https://github.com/razvanwir/NetSweep/actions/workflows/tests.yml/badge.svg?style=flat-square)
 
 Async port scanning, service detection, network discovery, banner grabbing, SSL analysis, web tech detection, and automated enumeration.
 
-![Python](https://img.shields.io/badge/python-3.12+-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Tests](https://github.com/razvanwir/NetSweep/actions/workflows/tests.yml/badge.svg)
-
-> ⚠️ **Authorized use only.** Only scan systems you own or have explicit
+> **Authorized use only.** Only scan systems you own or have explicit
 > permission to test. Unauthorized scanning may be illegal where you live.
 
 ## Features
 
-- ⚡ **Async Port Scanning** — Scan hundreds of ports concurrently
-- 🔍 **Service Detection** — Names SSH, HTTP, SMB, FTP, MySQL, RDP, and more by port
-- 🌐 **Network Discovery** — Find live hosts in a CIDR range
-- 📂 **SMB Enumeration** — List shares via `smbclient`
-- 📡 **NBT Scan** — NetBIOS-TS info via `nmblookup`
-- 💾 **JSON Output** — Results saved automatically
-- 🚀 **Auto Mode** — One-command scan + banner grab + SSL info + tech detection
-- 🎯 **Banner Grabbing** — Grab service banners automatically
-- 🔐 **SSL Info** — Get cert details, ciphers, expiration
-- 🕸️ **DNS Enum** — Subdomain brute-force with custom wordlist
-- 📦 **Port Presets** — `top20`, `top100`, `top1000` port lists
+- **Async Port Scanning** — Scan hundreds of ports concurrently
+- **Service Detection** — Names SSH, HTTP, SMB, FTP, MySQL, RDP, and more by port
+- **Network Discovery** — Find live hosts in a CIDR range
+- **SMB Enumeration** — List shares via `smbclient`
+- **NBT Scan** — NetBIOS-TS info via `nmblookup`
+- **JSON Output** — Results saved automatically
+- **Auto Mode** — One-command scan + banner grab + SSL info + tech detection
+- **Banner Grabbing** — Grab service banners automatically
+- **SSL Info** — Get cert details, ciphers, expiration
+- **DNS Enum** — Subdomain brute-force with custom wordlist
+- **Port Presets** — `top20`, `top100`, `top1000` port lists
 
 ## Installation
 
